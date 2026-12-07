@@ -2449,6 +2449,24 @@ class _Ledger:
     """같은 결과에 닿아 **대표로 합친** 경로 수. 🔴 결과 수를 늘리지 않는다."""
     result_dups: dict = field(default_factory=dict)
     """:attr:`results` 의 자리 → 그 결과에 닿은 **다른 경로**의 수."""
+    deferred: list = field(default_factory=list)
+    """
+    기준점별 상한에 닿아 **미뤄 둔** 노드들 (Phase 6-BQ §5).
+
+    🔴 **버린 것이 아니다.** 스택이 비어 — 즉 **다른 기준점이 더 펼칠 것이
+    없을 때** — 이 줄에서 꺼내 이어 펼친다. 그래서 6-BE 가 세운 "남은 노드
+    예산을 다른 기준점이 쓰게 한다" 는 성질은 그대로이고, 아무도 쓰지 않은
+    예산만 이쪽이 쓴다.
+
+    🔴 **실측이 이 칸을 만들었다.** 기준 입력에서 찾던 전개가 필요한 판은
+    **걸음 8에 실제로 생겼고** 그 자리에서 엑시즈 소환이 허용 후보였다
+    (보류 0건). 그런데 그때 기준점 보관이 82, 상한이 72 여서 그 노드를
+    펼치지 않고 버렸다 — 그 순간 노드는 176/400, 전체 보관은 82/96 이었고,
+    실행은 결국 **400 중 209 노드만 쓰고** 끝났다. 남은 224 노드를 쓸
+    기준점이 없었기 때문이다.
+    """
+    deferred_resumed: int = 0
+    """미뤄 둔 줄에서 **다시 꺼낸** 횟수 (Phase 6-BQ §5)."""
     slot_shape: dict = field(default_factory=dict)
     """
     :attr:`results` 의 자리 → :func:`outcome_shape` (Phase 6-BQ §3).
@@ -3091,7 +3109,22 @@ class BoundedSearch:
         #: 이 자리가 비어 있고 고리는 6-BC 와 한 글자도 다르지 않다.
         turns = _BaselineTurns() if self.budget.rotate_baselines else None
 
-        while stack:
+        while stack or ledger.deferred:
+            if not stack:
+                #: 🔴 **미뤄 둔 가지를 꺼낸다** (Phase 6-BQ §5). 여기 닿았
+                #: 다는 것은 **다른 기준점이 더 펼칠 것이 없다**는 뜻이다 —
+                #: 그래서 이 줄을 꺼내는 일이 다른 기준점의 몫을 빼앗지
+                #: 않는다. 미룬 순서대로 (앞에 미룬 것을 먼저) 펼치려면
+                #: 뒤에서부터 쌓는다 (스택이 끝에서 꺼내므로).
+                stack.extend(reversed(ledger.deferred))
+                ledger.deferred = []
+                ledger.deferred_resumed += 1
+                ledger.note(
+                    ledger.followup_notes,
+                    "보관 상한에 닿아 **미뤄 두었던 가지**를, 다른 기준점이"
+                    " 더 펼칠 것이 없어진 뒤에 이어서 펼쳤습니다 — 🔴 남은"
+                    " 탐색 예산을 쓰지 않고 버리지 않기 위해서입니다.",
+                )
             if self.budget.many and self._results_full(ledger):
                 #: 🔴 **결과 상한에 닿았다.** 그 사실을 종료 사유에 남긴다
                 #: (:meth:`_open` 이 이미 적었다) — "다 찾았다" 가 아니다.
@@ -3523,6 +3556,32 @@ class BoundedSearch:
                                     baseline=node.baseline,
                                     replace_when_full=True,
                                 )
+                            #: 🔴 **펼치기를 버리지 않고 미룬다** (6-BQ §5).
+                            #: 6-BE 가 멈춘 이유는 "남은 노드를 다른 기준점이
+                            #: 쓰게 한다" 였다 — 그것은 **순서**의 요구이고
+                            #: 포기의 요구가 아니다. 그래서 여기서는 줄만
+                            #: 세우고, 스택이 빌 때 (:meth:`_drive`) 꺼낸다.
+                            if self.budget.dedup:
+                                admitted = admit(
+                                    ledger.seen,
+                                    self._dedup_key(
+                                        child_duel, child_legal,
+                                        reached_at=node.reached_at,
+                                        followups=child_followups,
+                                    ),
+                                    child_depth,
+                                )
+                                if admitted is Admission.DUPLICATE:
+                                    ledger.deduped += 1
+                                    continue
+                                if admitted is Admission.SHALLOWER:
+                                    ledger.revisited += 1
+                            ledger.deferred.append(_Node(
+                                Simulator(child_duel), path, child_depth,
+                                child_legal, reached_at=node.reached_at,
+                                followups=child_followups,
+                                baseline=node.baseline,
+                            ))
                             continue
                     if settled and child_followups >= 1:
                         #: 🔴 **정리된 결정 지점에서만 수집한다** (§4) — 중간
