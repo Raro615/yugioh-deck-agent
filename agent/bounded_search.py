@@ -1893,20 +1893,6 @@ def outcome_key(duel: Duel, legal, seat: int) -> tuple:
     )
 
 
-def _branch_floor(budget) -> int:
-    """
-    한 가지에 **적어도 남겨 주는 보관 몫** (Phase 6-BQ 후속2 §3).
-
-    🔴 **실험용 환경변수는 임시다** — 하한을 데이터로 고르기 위한 것이고,
-    고른 값을 고정한 뒤에는 지운다.
-    """
-    import os
-    raw = os.environ.get("YGO_BRANCH_FLOOR")
-    if raw:
-        return int(raw)
-    return budget.max_followup_actions
-
-
 def outcome_shape(summary: ResourceSummary) -> tuple:
     """
     두 결과가 **사용자에게 실질적으로 같은 판인가** (Phase 6-BQ §3).
@@ -2339,17 +2325,7 @@ class _Node:
     기준점 보관 상한이 차 있어 그 자식들이 전부 거절되었기 때문이다.
     한 선택이 기준점의 몫을 다 쓰고 나머지 선택은 상한만 물려받았다.
     """
-    share: int = 0
-    """
-    이 가지가 쓸 수 있는 **보관 몫** (Phase 6-BQ 후속2 §3). 0 이면 제한
-    없음(기준점 전 노드).
 
-    기준점에서 ``max_candidates_per_baseline`` 로 시작하고, 한 행동이 대안
-    각본 ``n`` 개를 낳을 때마다 자식들이 ``몫 // n`` 을 나눠 받는다.
-    🔴 **아래로는 ``max_followup_actions`` 까지만 줄어든다** — 그만큼은
-    남겨야 각 가지가 **실제 소환과 효과 해결까지** 갈 수 있다 (B 는
-    엑시즈 소환 + 부착으로 두 걸음이 더 필요하다).
-    """
 
 
 class _BaselineTurns:
@@ -2388,6 +2364,51 @@ class _BaselineTurns:
             pick = marks[self._cursor % len(marks)]
         for place in range(len(stack) - 1, -1, -1):
             if stack[place].baseline == pick:
+                return stack.pop(place)
+        return stack.pop()  # pragma: no cover - 방어용
+
+
+class _BranchTurns:
+    """
+    대기 중인 노드를 **형제 가지별로 돌아가며** 꺼낸다 (Phase 6-BQ 후속2 §3).
+
+    🔴 **왜 필요한가 — 실측이다.** 기준 입력의 기준점 뒤에서 탐색이 갈리는
+    자리는 **8번째 걸음** 하나였고, 거기서 여덟 가지가 나왔다. 깊이 우선
+    고리는 그중 **첫 가지만 57번** 펼쳐 깊이 13 까지 내려갔고, 나머지 일곱은
+    **각각 한 번**만 펼쳐지고 깊이 8 에서 멈췄다 — 그 사이에 기준점 보관
+    상한이 차 버리기 때문이다. B 로 가는 가지가 그 일곱 중 하나였다
+    (8번째 걸음 = 갈라테아i ③).
+
+    🔴 **예산을 늘리지 않는다. 꺼내는 순서만 바꾼다** — :class:`_BaselineTurns`
+    와 같은 태도다. 그래서 같은 예산에서 **깊이와 너비가 맞바꿔지고**, 그
+    대가를 보고서가 수치로 적는다.
+
+    🔴 **무엇을 단위로 도는가.** :attr:`_Node.branch` 의 **첫 칸**이다 (= 그
+    기준점 뒤 **가장 얕은 갈림**). 전체 가지를 단위로 돌면 깊은 갈림마다
+    차례가 쪼개져 어느 가지도 끝까지 내려가지 못한다 — 가장 얕은 갈림만
+    돌리면 **가지 안에서는 깊이 우선 그대로**다.
+    """
+
+    def __init__(self) -> None:
+        self._cursor = 0
+
+    @staticmethod
+    def _mark(node: "_Node"):
+        return node.branch[:1]
+
+    def take(self, stack: "list[_Node]") -> "_Node":
+        """다음 차례의 가지에서 **가장 최근 노드**를 꺼낸다."""
+        marks: list = []
+        for node in stack:
+            mark = self._mark(node)
+            if mark not in marks:
+                marks.append(mark)
+        if len(marks) <= 1:
+            return stack.pop()
+        self._cursor += 1
+        pick = marks[self._cursor % len(marks)]
+        for place in range(len(stack) - 1, -1, -1):
+            if self._mark(stack[place]) == pick:
                 return stack.pop(place)
         return stack.pop()  # pragma: no cover - 방어용
 
@@ -3160,6 +3181,16 @@ class BoundedSearch:
         #: 🔴 **기준점별로 돌아가며 꺼낸다** (Phase 6-BD §5). 기본(꺼짐)은
         #: 이 자리가 비어 있고 고리는 6-BC 와 한 글자도 다르지 않다.
         turns = _BaselineTurns() if self.budget.rotate_baselines else None
+        #: 🔴 **형제 가지 순환은 후속 모드에서만 쓴다** (Phase 6-BQ 후속2
+        #: §3). 후속 모드가 아니면 기준점이 없고, 비교하는 것이 "목표에
+        #: 처음 도달한 자리" 뿐이므로 돌릴 가지가 없다. 🔴
+        #: ``rotate_baselines`` 가 켜져 있으면 그쪽을 그대로 쓴다 — 두
+        #: 순환을 겹치지 않는다.
+        branch_turns = (
+            _BranchTurns()
+            if (turns is None and self.budget.many and self.budget.continues)
+            else None
+        )
 
         while stack:
             if self.budget.many and self._results_full(ledger):
@@ -3177,7 +3208,12 @@ class BoundedSearch:
                 )
                 termination = Termination.BUDGET_EXCEEDED
                 break
-            node = stack.pop() if turns is None else turns.take(stack)
+            if turns is not None:
+                node = turns.take(stack)
+            elif branch_turns is not None:
+                node = branch_turns.take(stack)
+            else:
+                node = stack.pop()
             #: 🔴 **꺼낸 노드는 더 이상 대기가 아니다** (6-BQ 후속 §4).
             mark = node.baseline or 0
             if ledger.pending.get(mark):
@@ -3407,30 +3443,15 @@ class BoundedSearch:
             #: 🔴 **이 행동이 낳은 대안 각본 수를 먼저 센다** (Phase
             #: 6-BQ 후속2 §3) — 자식들이 보관 몫을 나눠 받으려면 몇으로
             #: 나눌지 알아야 한다. 🔴 ``_attempts`` 를 두 번 돌리지 않는다.
-            tried = list(self._attempts(node.sim, action, ledger, started))
-            usable = [
-                one for one in tried
-                if not one.error and one.accepted and one.duel is not None
-            ]
-            group = len(usable)
-            option = -1
-            for attempt in tried:
+            for attempt in self._attempts(node.sim, action, ledger, started):
                 if attempt.error:
                     continue
                 if not attempt.accepted or attempt.duel is None:
                     continue
-                option += 1
-                #: 🔴 대안이 하나뿐이면 가지를 가르지 않는다 — 가지 수가
-                #: 늘면 몫만 잘게 쪼개지고 얻는 것이 없다.
-                if group > 1:
-                    child_branch = node.branch + ((node.depth + 1, option),)
-                    child_share = (
-                        max(node.share // group, _branch_floor(self.budget))
-                        if node.share else 0
-                    )
-                else:
-                    child_branch = node.branch
-                    child_share = node.share
+                #: 🔴 가지는 **자식을 쌓은 뒤** 한꺼번에 매긴다 (아래
+                #: ``stack.extend`` 자리) — 한 자리의 형제는 이 행동의 대안
+                #: 각본뿐 아니라 **다른 행동들까지** 포함해야 하기 때문이다.
+                child_branch = node.branch
                 child_duel = attempt.duel
                 step = PathStep(
                     order=node.depth + 1,
@@ -3524,9 +3545,6 @@ class BoundedSearch:
                     children.append(_Node(
                         Simulator(child_duel), path, child_depth, child_legal,
                         reached_at=child_depth, followups=0, baseline=mark,
-                        #: 🔴 **기준점에서 몫이 시작된다** (6-BQ 후속2 §3) —
-                        #: 그 기준점의 보관 상한이 이 가지의 출발 몫이다.
-                        share=self.budget.max_candidates_per_baseline,
                     ))
                     continue
 
@@ -3576,36 +3594,21 @@ class BoundedSearch:
                         #: 184 로 불고** 찾던 전개(③)는 그대로 0건이었다.
                         #: 한 결과가 여러 자리를 차지하는 쪽을 늘리는
                         #: 방향이어서 되돌렸다.
-                        #: 🔴 **가지의 몫도 함께 본다** (6-BQ 후속2 §3).
-                        #: 기준점별 상한은 "다른 **기준점**에 차례를 넘긴다"
-                        #: 를 지키고 (6-BE · ``test_l03``), 이 검사는 **한
-                        #: 기준점 안에서** 한 해결 선택이 몫을 다 쓰지 못하게
-                        #: 한다. 실측: 8번째 걸음에서 갈린 여덟 가지 중
-                        #: 하나만 57번 펼쳐지고 나머지 일곱은 각각 한 번씩만
-                        #: 펼쳐졌다.
-                        branch_taken = len(
-                            ledger.per_branch_families.get(child_branch, ())
-                        )
-                        if taken >= quota or (
-                            child_share and branch_taken >= child_share
-                        ):
-                            if taken < quota:
-                                #: 🔴 **어느 몫이 찼는지 가른다** — 기준점이
-                                #: 아니라 **한 해결 선택의 가지**가 찼다는
-                                #: 사실이 보고에서 뭉개지면 안 된다.
-                                ledger.note(
-                                    ledger.budget_hit,
-                                    "branch_share="
-                                    f"{child_share}",
-                                )
-                                ledger.note(
-                                    ledger.followup_notes,
-                                    "같은 행동의 **한 해결 선택**이 그 가지의"
-                                    f" 몫 {child_share}개를 다 써서 더 펼치지"
-                                    " 않았습니다 — 🔴 다른 해결 선택이 그"
-                                    " 기준점의 남은 몫을 쓰게 한 것입니다.",
-                                )
-                            elif node.baseline not in ledger.baselines_capped:
+                        #: 🔴 **몫을 나누는 방식은 되돌렸고, 순환으로
+                        #: 바꿨다** (6-BQ 후속2 §3-c). 가지마다 보관 몫을
+                        #: 나눠 주어 보았고 실측은 이랬다 (같은 입력 · 기본
+                        #: 예산) — 하한 10: 후보 182 · **A 0 · B 0**,
+                        #: 하한 18: 후보 196 · **A 0 · B 0**, 하한 24: 후보
+                        #: 204 · **A 0 · B 0**, 하한 36: 후보 176 · A **2**
+                        #: (#87 · #131) · **B 0**. 🔴 몫은 **깊이의 값**이기도
+                        #: 해서, 좁히면 A 조차 끊긴다. 그리고 A 와 B 는 같은
+                        #: 행동의 **대안 각본**이 아니라 **두 효과의 순서**로
+                        #: 갈라지므로 (8번째 걸음: 갈라테아 ① 먼저 /
+                        #: 갈라테아i ③ 먼저) 대안 각본에 몫을 나누는 것은
+                        #: 애초에 그 자리를 덮지 못한다. 그래서 몫 대신
+                        #: **차례**를 준다 (:class:`_BranchTurns`).
+                        if taken >= quota:
+                            if node.baseline not in ledger.baselines_capped:
                                 ledger.baselines_capped.add(node.baseline)
                                 ledger.note(
                                     ledger.budget_hit,
@@ -3769,8 +3772,8 @@ class BoundedSearch:
                         Simulator(child_duel), path, child_depth, child_legal,
                         reached_at=node.reached_at,
                         followups=child_followups, baseline=node.baseline,
-                        #: 🔴 **가지와 몫을 이어받는다** (6-BQ 후속2 §3).
-                        branch=child_branch, share=child_share,
+                        #: 🔴 **가지를 이어받는다** (6-BQ 후속2 §3).
+                        branch=child_branch,
                     ))
                     continue
 
@@ -3792,6 +3795,14 @@ class BoundedSearch:
                 children.append(
                     _Node(Simulator(child_duel), path, child_depth, child_legal)
                 )
+        #: 🔴 **형제가 둘 이상이면 가지 번호를 매긴다** (Phase 6-BQ
+        #: 후속2 §3). 여기서 매기는 이유는 한 자리의 형제가 **이 행동의
+        #: 대안 각본뿐 아니라 다른 행동들까지** 포함하기 때문이다 — 실측으로
+        #: A 와 B 는 같은 효과의 다른 대상이 아니라 **두 효과의 순서**로
+        #: 갈라졌다 (8번째 걸음: 갈라테아 ① 먼저 / 갈라테아i ③ 먼저).
+        if len(children) > 1:
+            for place, child in enumerate(children):
+                child.branch = node.branch + ((node.depth + 1, place),)
         #: 깊이 우선 — 앞쪽 후보를 **먼저** 펼치려면 뒤에서부터 쌓는다.
         stack.extend(reversed(children))
         #: 🔴 **대기 중인 노드를 기준점별로 센다** (Phase 6-BQ 후속 §4) —
