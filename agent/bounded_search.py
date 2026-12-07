@@ -2449,6 +2449,31 @@ class _Ledger:
     """같은 결과에 닿아 **대표로 합친** 경로 수. 🔴 결과 수를 늘리지 않는다."""
     result_dups: dict = field(default_factory=dict)
     """:attr:`results` 의 자리 → 그 결과에 닿은 **다른 경로**의 수."""
+    deferred: list = field(default_factory=list)
+    """
+    기준점별 상한에 닿아 **미뤄 둔** 노드들 (Phase 6-BQ 후속 §3).
+
+    🔴 **버린 것이 아니다.** 6-BE 가 상한에서 멈춘 이유는 "남은 노드 예산을
+    **다른 기준점**이 쓰게 한다" 였다 — 그것은 **순서**의 요구이고 포기의
+    요구가 아니다. 그래서 상한에 닿은 가지는 이 줄에 세워 두고, 스택의 맨
+    위가 **이미 상한에 닿은 기준점**의 것일 때 (= 아직 상한에 닿지 않은
+    기준점의 할 일이 없을 때) 이 줄에서 **먼저 들어온 것부터** 꺼낸다.
+
+    🔴 **왜 먼저 들어온 것부터인가.** 상한에 닿은 뒤의 스택은 그 기준점의
+    **깊은** 가지들이고, 이 줄은 상한에 닿은 **그 시점의 전선**이다. 상한이
+    실측으로 이득을 준 이유가 바로 "깊이 파기를 멈추고 전선을 넓게 훑는" 것
+    이었으므로 (6-BQ: 같은 입력에서 노드 400 → 209 · 후보 96 → 138), 이어
+    펼치는 순서도 **폭 우선**으로 둔다.
+
+    🔴 **실측이 이 칸을 만들었다.** 스켈레촌이 제외돼 있고 롱기르수를
+    딩기르수의 소재로 쓸 수 있는 **정리된** 판이 기준 패에서 **2곳**
+    생겼다 (둘 다 걸음 9 · 후속 6). 그때 노드는 176/400 · 185/400 이고
+    전체 보관은 82/96 · 87/96 이었다 — 🔴 **예산이 남아 있는데 그 자식을
+    쌓지 않고 버렸다.** 상한에 걸려 거절된 자식은 모두 78개였고 그중 71개가
+    정리된 판이었다.
+    """
+    deferred_taken: int = 0
+    """미룬 줄에서 **꺼내 펼친** 노드 수 (Phase 6-BQ 후속 §3)."""
     slot_shape: dict = field(default_factory=dict)
     """
     :attr:`results` 의 자리 → :func:`outcome_shape` (Phase 6-BQ §3).
@@ -3091,7 +3116,7 @@ class BoundedSearch:
         #: 이 자리가 비어 있고 고리는 6-BC 와 한 글자도 다르지 않다.
         turns = _BaselineTurns() if self.budget.rotate_baselines else None
 
-        while stack:
+        while stack or ledger.deferred:
             if self.budget.many and self._results_full(ledger):
                 #: 🔴 **결과 상한에 닿았다.** 그 사실을 종료 사유에 남긴다
                 #: (:meth:`_open` 이 이미 적었다) — "다 찾았다" 가 아니다.
@@ -3107,7 +3132,7 @@ class BoundedSearch:
                 )
                 termination = Termination.BUDGET_EXCEEDED
                 break
-            node = stack.pop() if turns is None else turns.take(stack)
+            node = self._take_next(stack, ledger, turns)
             #: 🔴 **꺼낼 때 한 번 더 본다** — 이 노드가 대기하는 동안 같은
             #: 상태에 더 얕게 닿았으면 이 노드는 할 일이 없다
             #: (:func:`superseded`).
@@ -3123,8 +3148,42 @@ class BoundedSearch:
                 break
         else:
             #: 🔴 스택이 **비어서** 끝났다 — 지정된 범위를 끝까지 펼쳤다.
+            #: 🔴 미룬 줄까지 비어야 한다 (Phase 6-BQ 후속 §3) — 고리 조건이
+            #: 둘을 함께 보므로 여기 닿았다면 둘 다 비었다.
             ledger.stack_emptied = True
         return self._classify(termination, found, ledger), found
+
+    def _take_next(self, stack: list, ledger: _Ledger, turns):
+        """
+        다음에 펼칠 노드를 고른다 (Phase 6-BQ 후속 §3).
+
+        🔴 **아직 상한에 닿지 않은 기준점이 늘 먼저다.** 스택의 맨 위가 그런
+        노드면 그대로 꺼낸다 — 6-BE 가 세운 "남은 예산을 다른 기준점이 쓰게
+        한다" 는 성질이 그대로 남는다.
+
+        🔴 **그런 할 일이 없을 때만 미룬 줄을 꺼낸다**, 그리고 **먼저 들어온
+        것부터** 꺼낸다 (폭 우선). 그러지 않으면 상한에 닿은 뒤의 깊은
+        가지들이 다시 예산을 가져가고, 상한이 준 이득(전선을 넓게 훑는
+        것)이 사라진다.
+
+        🔴 **기준점을 돌려 꺼내는 설정(``rotate_baselines``)은 그대로 둔다** —
+        그 설정이 켜져 있으면 미룬 줄은 스택이 빈 뒤에만 꺼낸다.
+        """
+        if turns is not None:
+            if stack:
+                return turns.take(stack)
+            ledger.deferred_taken += 1
+            return ledger.deferred.pop(0)
+        if stack:
+            top = stack[-1]
+            capped = (
+                top.baseline is not None
+                and top.baseline in ledger.baselines_capped
+            )
+            if not capped or not ledger.deferred:
+                return stack.pop()
+        ledger.deferred_taken += 1
+        return ledger.deferred.pop(0)
 
     @staticmethod
     def _classify(termination, found, ledger: _Ledger) -> Termination:
@@ -3539,6 +3598,34 @@ class BoundedSearch:
                                     baseline=node.baseline,
                                     replace_when_full=True,
                                 )
+                            #: 🔴 **펼치기를 버리지 않고 미룬다** (6-BQ 후속
+                            #: §3). 실측: 여기서 버려진 자식 78개 중 71개가
+                            #: **정리된 판**이었고, 그 안에 B(롱기르수 위 +
+                            #: 제외된 스켈레촌)로 가는 자리가 **2곳** 있었다 —
+                            #: 둘 다 걸음 9에서 롱기르수를 소재로 쓰는 딩기르수
+                            #: 엑시즈가 **허용 후보**였고, 그때 노드는 176/400 ·
+                            #: 185/400 이었다. 🔴 예산이 남아 있는데 버린 것이다.
+                            if self.budget.dedup:
+                                admitted = admit(
+                                    ledger.seen,
+                                    self._dedup_key(
+                                        child_duel, child_legal,
+                                        reached_at=node.reached_at,
+                                        followups=child_followups,
+                                    ),
+                                    child_depth,
+                                )
+                                if admitted is Admission.DUPLICATE:
+                                    ledger.deduped += 1
+                                    continue
+                                if admitted is Admission.SHALLOWER:
+                                    ledger.revisited += 1
+                            ledger.deferred.append(_Node(
+                                Simulator(child_duel), path, child_depth,
+                                child_legal, reached_at=node.reached_at,
+                                followups=child_followups,
+                                baseline=node.baseline,
+                            ))
                             continue
                     if settled and child_followups >= 1:
                         #: 🔴 **정리된 결정 지점에서만 수집한다** (§4) — 중간
