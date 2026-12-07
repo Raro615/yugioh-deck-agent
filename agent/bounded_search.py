@@ -3687,8 +3687,45 @@ class BoundedSearch:
         where = ledger.result_keys.get(key)
         if where is None:
             if replace_when_full:
-                return self._replace_slot(
+                traded = self._replace_slot(
                     ledger, key, path, summary, verdict, meta, baseline,
+                )
+                if traded is not None:
+                    return traded
+                #: 🔴 **내줄 자리가 없으면 전체 풀의 빈 자리를 쓴다**
+                #: (Phase 6-BQ §4). 두 상한의 **역할을 가른다** —
+                #: ``max_candidates_per_baseline`` 은 "이 기준점을 얼마나 더
+                #: **펼칠지**", ``max_candidates`` 는 "모두 합쳐 얼마나
+                #: **보관할지**" 다. 한 칸이 둘을 겸하면 둘 중 하나는 반드시
+                #: 틀린 자리에서 끊는다 — 6-BE·6-BF·6-BI·6-BO 가 네 번
+                #: 같은 값을 다시 고른 이유가 그것이었다 (보고서 §72).
+                #:
+                #: 🔴 **실측이 이것을 강제했다.** 기준 입력에서 찾던 전개는
+                #: 상한 뒤에 3회 **생성되었고** (탈락이 아니라 생성은 됐다),
+                #: 교체 시도 217회 중 내줄 자리를 찾은 것은 **2회**뿐이었다 —
+                #: 그 기준점이 들고 있던 101자리는 서로 다른 판 **99개**였기
+                #: 때문이다 (열쇠를 페이즈 · 상대 자리 · 사용 제한 · 앞뒷면
+                #: 까지 차례로 지워 보아도 내줄 자리는 그대로 2개였다).
+                #: 그리고 상한 값을 올리면(96 · 끔) 탐색 순서가 바뀌어 그
+                #: 판이 **생성 자체가 0회**가 되었다 — 그 ``continue`` 가
+                #: 남은 노드를 다른 기준점에 쓰게 하는 바로 그 장치이기
+                #: 때문이다. 그래서 멈추는 것은 **펼치기**로 두고, 보관만
+                #: 전체 풀의 빈 자리에 받는다.
+                if self._results_full(ledger):
+                    ledger.note(
+                        ledger.followup_notes,
+                        "기준점이 보관 상한에 닿은 뒤 찾은 전개를"
+                        " **전체 보관 상한까지 차서** 받지 못했습니다 — 🔴"
+                        " 더 할 수 없다는 뜻이 아니고, 보관할 자리가 없다는"
+                        " 뜻입니다.",
+                    )
+                    return None
+                ledger.note(
+                    ledger.followup_notes,
+                    "기준점이 보관 상한에 닿은 뒤에도 **전체 보관 상한의 빈"
+                    " 자리**에 새 전개를 받았습니다 — 🔴 그 기준점을 더"
+                    " 펼치지는 않습니다. 기준점별 상한은 **펼치기**의"
+                    " 상한이고, 보관의 상한은 전체 쪽입니다.",
                 )
             slot = len(ledger.results)
             ledger.result_keys[key] = slot
@@ -3817,8 +3854,8 @@ class BoundedSearch:
             ledger.note(
                 ledger.followup_notes,
                 "기준점이 보관 상한에 닿았고, 보관한 후보 중 **같은 판이 두"
-                " 자리를 차지한 것이 없어** 자리를 내주지 못했습니다 — 🔴"
-                " 상한을 넘기지 않았고, 그 전개는 이번 목록에 없습니다.",
+                " 자리를 차지한 것이 없어** 자리를 내주지 않았습니다 — 🔴"
+                " 그래서 지울 전개가 하나도 없습니다.",
             )
             return None
         old_key = next(
