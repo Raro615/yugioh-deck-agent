@@ -2310,6 +2310,32 @@ class _Node:
     이 노드가 **어느 기준점에서 나왔는가** (Phase 6-BD §5). 0 이면 아직
     기준점 전이다. 🔴 ``share_baselines`` 가 거짓이면 쓰이지 않는다.
     """
+    branch: tuple = ()
+    """
+    **같은 행동의 서로 다른 해결 선택**이 갈린 자리들 (Phase 6-BQ 후속2 §3).
+
+    ``((걸음, 선택 번호), ...)`` 꼴이고, 한 행동이 **대안 각본 여러 개**를
+    낳은 자리에서만 한 칸이 붙는다 (하나뿐이면 부모 것을 그대로 쓴다).
+
+    🔴 **왜 필요한가 — 실측이다.** 기준 입력에서 8번째 걸음은 **오르페골
+    갈라테아 ①** 의 대상 선택이고 후보가 둘이다 (오르페골 클리막스 ·
+    오르페골 바벨, 그리고 고르지 않는 갈래). 그 자리에서 갈린 **여덟
+    가지** 중 클리막스 하나만 **57번** 펼쳐져 깊이 13 에 닿았고, 나머지
+    일곱은 **각각 한 번**만 펼쳐지고 깊이 8 에서 끊겼다 — 그때 이미
+    기준점 보관 상한이 차 있어 그 자식들이 전부 거절되었기 때문이다.
+    한 선택이 기준점의 몫을 다 쓰고 나머지 선택은 상한만 물려받았다.
+    """
+    share: int = 0
+    """
+    이 가지가 쓸 수 있는 **보관 몫** (Phase 6-BQ 후속2 §3). 0 이면 제한
+    없음(기준점 전 노드).
+
+    기준점에서 ``max_candidates_per_baseline`` 로 시작하고, 한 행동이 대안
+    각본 ``n`` 개를 낳을 때마다 자식들이 ``몫 // n`` 을 나눠 받는다.
+    🔴 **아래로는 ``max_followup_actions`` 까지만 줄어든다** — 그만큼은
+    남겨야 각 가지가 **실제 소환과 효과 해결까지** 갈 수 있다 (B 는
+    엑시즈 소환 + 부착으로 두 걸음이 더 필요하다).
+    """
 
 
 class _BaselineTurns:
@@ -2449,6 +2475,15 @@ class _Ledger:
     """같은 결과에 닿아 **대표로 합친** 경로 수. 🔴 결과 수를 늘리지 않는다."""
     result_dups: dict = field(default_factory=dict)
     """:attr:`results` 의 자리 → 그 결과에 닿은 **다른 경로**의 수."""
+    per_branch_families: dict = field(default_factory=dict)
+    """
+    :attr:`_Node.branch` 별로 모아 둔 **서로 다른 수순**들 (6-BQ 후속2 §3).
+
+    🔴 **기준점별 상한을 대신하지 않는다.** 기준점별 상한
+    (:attr:`per_baseline_families`) 은 그대로 남아 "다른 기준점에 차례를
+    넘긴다" 를 지키고, 이 칸은 **한 기준점 안에서** 한 해결 선택이 몫을
+    다 쓰지 못하게 한다. 둘 중 하나라도 차면 그 가지는 더 펼치지 않는다.
+    """
     pending: dict = field(default_factory=dict)
     """
     기준점 번호별로 **지금 대기 중인 노드 수** (Phase 6-BQ 후속 §4).
@@ -2480,6 +2515,12 @@ class _Ledger:
     """
     slot_family: dict = field(default_factory=dict)
     """:attr:`results` 의 자리 → 그 자리의 :func:`choice_family` (6-BQ)."""
+    slot_branch: dict = field(default_factory=dict)
+    """
+    :attr:`results` 의 자리 → 그 자리를 만든 :attr:`_Node.branch`
+    (6-BQ 후속2 §3). 🔴 **교체가 가지별 집계를 어긋나게 하지 않도록** 둔다 —
+    자리를 내주면 그 자리의 수순이 바뀌므로 가지별 집계도 다시 세야 한다.
+    """
     replaced_results: int = 0
     """
     보관 상한이 다 찬 기준점에서 **자리를 내주고 새 전개를 받은** 횟수
@@ -3349,11 +3390,34 @@ class BoundedSearch:
                     ledger.budget_hit, f"max_seconds={self.budget.max_seconds:g}"
                 )
                 break
-            for attempt in self._attempts(node.sim, action, ledger, started):
+            #: 🔴 **이 행동이 낳은 대안 각본 수를 먼저 센다** (Phase
+            #: 6-BQ 후속2 §3) — 자식들이 보관 몫을 나눠 받으려면 몇으로
+            #: 나눌지 알아야 한다. 🔴 ``_attempts`` 를 두 번 돌리지 않는다.
+            tried = list(self._attempts(node.sim, action, ledger, started))
+            usable = [
+                one for one in tried
+                if not one.error and one.accepted and one.duel is not None
+            ]
+            group = len(usable)
+            option = -1
+            for attempt in tried:
                 if attempt.error:
                     continue
                 if not attempt.accepted or attempt.duel is None:
                     continue
+                option += 1
+                #: 🔴 대안이 하나뿐이면 가지를 가르지 않는다 — 가지 수가
+                #: 늘면 몫만 잘게 쪼개지고 얻는 것이 없다.
+                if group > 1:
+                    child_branch = node.branch + ((node.depth + 1, option),)
+                    child_share = (
+                        max(node.share // group,
+                            self.budget.max_followup_actions)
+                        if node.share else 0
+                    )
+                else:
+                    child_branch = node.branch
+                    child_share = node.share
                 child_duel = attempt.duel
                 step = PathStep(
                     order=node.depth + 1,
@@ -3447,6 +3511,9 @@ class BoundedSearch:
                     children.append(_Node(
                         Simulator(child_duel), path, child_depth, child_legal,
                         reached_at=child_depth, followups=0, baseline=mark,
+                        #: 🔴 **기준점에서 몫이 시작된다** (6-BQ 후속2 §3) —
+                        #: 그 기준점의 보관 상한이 이 가지의 출발 몫이다.
+                        share=self.budget.max_candidates_per_baseline,
                     ))
                     continue
 
@@ -3496,8 +3563,36 @@ class BoundedSearch:
                         #: 184 로 불고** 찾던 전개(③)는 그대로 0건이었다.
                         #: 한 결과가 여러 자리를 차지하는 쪽을 늘리는
                         #: 방향이어서 되돌렸다.
-                        if taken >= quota:
-                            if node.baseline not in ledger.baselines_capped:
+                        #: 🔴 **가지의 몫도 함께 본다** (6-BQ 후속2 §3).
+                        #: 기준점별 상한은 "다른 **기준점**에 차례를 넘긴다"
+                        #: 를 지키고 (6-BE · ``test_l03``), 이 검사는 **한
+                        #: 기준점 안에서** 한 해결 선택이 몫을 다 쓰지 못하게
+                        #: 한다. 실측: 8번째 걸음에서 갈린 여덟 가지 중
+                        #: 하나만 57번 펼쳐지고 나머지 일곱은 각각 한 번씩만
+                        #: 펼쳐졌다.
+                        branch_taken = len(
+                            ledger.per_branch_families.get(child_branch, ())
+                        )
+                        if taken >= quota or (
+                            child_share and branch_taken >= child_share
+                        ):
+                            if taken < quota:
+                                #: 🔴 **어느 몫이 찼는지 가른다** — 기준점이
+                                #: 아니라 **한 해결 선택의 가지**가 찼다는
+                                #: 사실이 보고에서 뭉개지면 안 된다.
+                                ledger.note(
+                                    ledger.budget_hit,
+                                    "branch_share="
+                                    f"{child_share}",
+                                )
+                                ledger.note(
+                                    ledger.followup_notes,
+                                    "같은 행동의 **한 해결 선택**이 그 가지의"
+                                    f" 몫 {child_share}개를 다 써서 더 펼치지"
+                                    " 않았습니다 — 🔴 다른 해결 선택이 그"
+                                    " 기준점의 남은 몫을 쓰게 한 것입니다.",
+                                )
+                            elif node.baseline not in ledger.baselines_capped:
                                 ledger.baselines_capped.add(node.baseline)
                                 ledger.note(
                                     ledger.budget_hit,
@@ -3583,6 +3678,7 @@ class BoundedSearch:
                                         ),
                                     ),
                                     baseline=node.baseline,
+                                    branch=child_branch,
                                     replace_when_full=True,
                                 )
                             continue
@@ -3614,6 +3710,7 @@ class BoundedSearch:
                                 ),
                             ),
                             baseline=node.baseline,
+                            branch=child_branch,
                         )
                         if self._results_full(ledger):
                             ledger.note(
@@ -3659,6 +3756,8 @@ class BoundedSearch:
                         Simulator(child_duel), path, child_depth, child_legal,
                         reached_at=node.reached_at,
                         followups=child_followups, baseline=node.baseline,
+                        #: 🔴 **가지와 몫을 이어받는다** (6-BQ 후속2 §3).
+                        branch=child_branch, share=child_share,
                     ))
                     continue
 
@@ -3716,6 +3815,7 @@ class BoundedSearch:
     def _collect(self, ledger: _Ledger, path, duel, legal, verdict,
                  meta: "FoundMeta | None" = None, *,
                  baseline: "int | None" = None,
+                 branch: tuple = (),
                  replace_when_full: bool = False) -> "int | None":
         """
         성공 결과 하나를 **값으로** 모은다 (6-AI §1 · §2).
@@ -3827,7 +3927,7 @@ class BoundedSearch:
             ledger.result_keys[key] = slot
             ledger.result_meta[slot] = meta
             ledger.results.append((tuple(path), summary, verdict.reason))
-            self._charge(ledger, slot, path, summary, baseline)
+            self._charge(ledger, slot, path, summary, baseline, branch)
             return slot
         ledger.duplicate_results += 1
         ledger.result_dups[where] = ledger.result_dups.get(where, 0) + 1
@@ -3867,13 +3967,17 @@ class BoundedSearch:
 
     # ------------------------------------------------------------------
     def _charge(self, ledger: _Ledger, slot: int, path, summary,
-                baseline: "int | None") -> None:
+                baseline: "int | None", branch: tuple = ()) -> None:
         """**새로 만든 자리**를 장부에 올린다 (Phase 6-BQ §3)."""
         family = choice_family(path)
         ledger.slot_shape[slot] = outcome_shape(summary)
         ledger.slot_family[slot] = family
         if baseline is None:
             return
+        #: 🔴 **가지별로도 센다** (6-BQ 후속2 §3) — 한 해결 선택이 기준점의
+        #: 몫을 다 쓰지 못하게 하는 단위다.
+        ledger.slot_branch[slot] = branch
+        ledger.per_branch_families.setdefault(branch, set()).add(family)
         ledger.slot_baseline[slot] = baseline
         ledger.families.add(family)
         ledger.per_baseline[baseline] = (
@@ -3897,6 +4001,14 @@ class BoundedSearch:
         ledger.families = {
             ledger.slot_family[slot] for slot in ledger.slot_baseline
         }
+        #: 🔴 **가지별 집계도 같은 자리에서 다시 센다** (6-BQ 후속2 §3) —
+        #: 한 곳만 고치면 두 집계가 조용히 갈라진다.
+        branches: dict = {}
+        for slot, mark in ledger.slot_branch.items():
+            if slot not in ledger.slot_baseline:
+                continue
+            branches.setdefault(mark, set()).add(ledger.slot_family[slot])
+        ledger.per_branch_families = branches
 
     def _replace_slot(self, ledger: _Ledger, key, path, summary, verdict,
                       meta: "FoundMeta", baseline: "int | None") -> "int | None":
