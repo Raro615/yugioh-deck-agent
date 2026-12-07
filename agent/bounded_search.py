@@ -1895,15 +1895,22 @@ def outcome_key(duel: Duel, legal, seat: int) -> tuple:
 
 def _branch_floor(budget) -> int:
     """
-    한 가지에 **적어도 남겨 주는 보관 몫** (Phase 6-BQ 후속2 §3).
+    한 가지에 **적어도 남겨 주는 보관 몫** — 기준점 몫의 **절반**이다
+    (Phase 6-BQ 후속2 §3).
 
-    🔴 **실험용 환경변수는 임시다** — 하한을 데이터로 고르기 위한 것이고,
-    고른 값을 고정한 뒤에는 지운다.
+    🔴 **왜 절반인가 — 산수와 실측이다.** 찾으려는 두 전개는 **각각 12걸음
+    까지 내려가야 하는 형제**이고, 한 가지가 그 깊이에 닿는 동안 수순
+    **57건**을 썼다 (실측). 그래서 한 기준점에서 **깊은 줄이 둘** 들어가려면
+    한 가지가 그 기준점 몫의 절반을 넘게 쓰면 안 된다.
+
+    🔴 **더 좁히면 깊이를 잃는다** (같은 입력 · 기본 예산 실측) — 하한
+    10: 후보 182 · 롱기르수를 소재로 **0건**, 18: 196 · **0건**, 24: 204 ·
+    **0건**, **36 (= 72 // 2)**: 176 · **10건** · A **2건**. 몫은 보관 수가
+    아니라 **깊이의 값**이기도 하다.
     """
-    import os
-    raw = os.environ.get("YGO_BRANCH_FLOOR")
-    if raw:
-        return int(raw)
+    quota = budget.max_candidates_per_baseline
+    if quota:
+        return max(1, quota // 2)
     return budget.max_followup_actions
 
 
