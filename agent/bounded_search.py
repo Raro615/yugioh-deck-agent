@@ -1893,6 +1893,20 @@ def outcome_key(duel: Duel, legal, seat: int) -> tuple:
     )
 
 
+def _branch_floor(budget) -> int:
+    """
+    한 가지에 **적어도 남겨 주는 보관 몫** (Phase 6-BQ 후속2 §3).
+
+    🔴 **실험용 환경변수는 임시다** — 하한을 데이터로 고르기 위한 것이고,
+    고른 값을 고정한 뒤에는 지운다.
+    """
+    import os
+    raw = os.environ.get("YGO_BRANCH_FLOOR")
+    if raw:
+        return int(raw)
+    return budget.max_followup_actions
+
+
 def outcome_shape(summary: ResourceSummary) -> tuple:
     """
     두 결과가 **사용자에게 실질적으로 같은 판인가** (Phase 6-BQ §3).
@@ -3411,8 +3425,7 @@ class BoundedSearch:
                 if group > 1:
                     child_branch = node.branch + ((node.depth + 1, option),)
                     child_share = (
-                        max(node.share // group,
-                            self.budget.max_followup_actions)
+                        max(node.share // group, _branch_floor(self.budget))
                         if node.share else 0
                     )
                 else:
