@@ -2310,6 +2310,21 @@ class _Node:
     이 노드가 **어느 기준점에서 나왔는가** (Phase 6-BD §5). 0 이면 아직
     기준점 전이다. 🔴 ``share_baselines`` 가 거짓이면 쓰이지 않는다.
     """
+    resumed: bool = False
+    """
+    이 노드가 **미룬 줄에서 꺼내진 가지**인가 (Phase 6-BQ 후속 §3).
+
+    🔴 **상한은 한 가지를 한 번만 미룬다.** 참이면 :meth:`BoundedSearch.
+    _open` 의 기준점별 상한 검사를 지나친다 — 차례가 온 가지를 다시 줄
+    끝으로 보내면 그 가지는 **영원히 끝나지 않는다.**
+
+    🔴 **실측이 이 칸을 만들었다.** 다시 미루게 두었을 때, B 로 가는 판은
+    줄에 들어갔지만 (엑시즈 소환 → 유발 창은 *정리되지 않은* 자리이므로
+    보관되지도 않고 줄 끝으로 간다) 부착까지 두 번 더 줄을 돌아야 했고,
+    그 전에 전체 보관 상한이 차서 탐색이 끝났다 — 기본 예산에서 후보 128 ·
+    노드 191 · B **0건**, 전체 보관 상한을 128 로 올려도 후보 162 · 노드
+    283 · B **0건**이었다.
+    """
 
 
 class _BaselineTurns:
@@ -3173,7 +3188,9 @@ class BoundedSearch:
             if stack:
                 return turns.take(stack)
             ledger.deferred_taken += 1
-            return ledger.deferred.pop(0)
+            rotated = ledger.deferred.pop(0)
+            rotated.resumed = True
+            return rotated
         if stack:
             top = stack[-1]
             capped = (
@@ -3183,7 +3200,10 @@ class BoundedSearch:
             if not capped or not ledger.deferred:
                 return stack.pop()
         ledger.deferred_taken += 1
-        return ledger.deferred.pop(0)
+        taken = ledger.deferred.pop(0)
+        #: 🔴 **차례가 왔다는 표시** — 이 가지는 다시 미뤄지지 않는다.
+        taken.resumed = True
+        return taken
 
     @staticmethod
     def _classify(termination, found, ledger: _Ledger) -> Termination:
@@ -3508,7 +3528,9 @@ class BoundedSearch:
                     #: 그래도 0건이었다. 그래서 여기서 **함께** 멈추는
                     #: 6-BE 의 모양을 그대로 둔다.
                     quota = self.budget.max_candidates_per_baseline
-                    if quota and node.baseline:
+                    #: 🔴 **미룬 줄에서 꺼낸 가지는 다시 미루지 않는다**
+                    #: (Phase 6-BQ 후속 §3 — :attr:`_Node.resumed`).
+                    if quota and node.baseline and not node.resumed:
                         #: 🔴 **세는 단위는 "서로 다른 수순" 이다**
                         #: (Phase 6-BI — :func:`choice_family`). 한 자리의
                         #: 선택 조합이 한 기준점의 상한을 가져가면, 그 상한이
@@ -3700,6 +3722,9 @@ class BoundedSearch:
                         Simulator(child_duel), path, child_depth, child_legal,
                         reached_at=node.reached_at,
                         followups=child_followups, baseline=node.baseline,
+                        #: 🔴 **이어 받는다** — 차례가 온 가지의 자식도 그
+                        #: 가지의 일부다 (Phase 6-BQ 후속 §3).
+                        resumed=node.resumed,
                     ))
                     continue
 
