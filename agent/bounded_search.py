@@ -3377,6 +3377,13 @@ class BoundedSearch:
                             ledger.per_baseline_families.get(
                                 node.baseline, ())
                         )
+                        #: 🔴 **"이미 과금된 수순은 통과" 를 넣어 보고
+                        #: 되돌렸다** (Phase 6-BQ). 이 상한의 단위가 수순
+                        #: 이므로 이미 들고 있는 수순의 후보는 새 몫을 쓰지
+                        #: 않는다 — 원칙은 맞지만 실측에서 **후보가 104 →
+                        #: 184 로 불고** 찾던 전개(③)는 그대로 0건이었다.
+                        #: 한 결과가 여러 자리를 차지하는 쪽을 늘리는
+                        #: 방향이어서 되돌렸다.
                         if taken >= quota:
                             if node.baseline not in ledger.baselines_capped:
                                 ledger.baselines_capped.add(node.baseline)
@@ -3399,7 +3406,7 @@ class BoundedSearch:
                         #: 🔴 **정리된 결정 지점에서만 수집한다** (§4) — 중간
                         #: 상태를 결과로 내놓지 않는다. 흐름 행동만 한 자리는
                         #: 수집하지 않고(판이 그대로다) 계속 펼친다.
-                        self._collect(
+                        stored = self._collect(
                             ledger, path, child_duel, child_legal, verdict,
                             FoundMeta(
                                 role=ResultRole.CONTINUED,
@@ -3415,15 +3422,24 @@ class BoundedSearch:
                                 ),
                             ),
                         )
-                        family = choice_family(path)
-                        ledger.families.add(family)
-                        if node.baseline:
-                            ledger.per_baseline[node.baseline] = (
-                                ledger.per_baseline.get(node.baseline, 0) + 1
-                            )
-                            ledger.per_baseline_families.setdefault(
-                                node.baseline, set()
-                            ).add(family)
+                        #: 🔴 **새 자리를 만들었을 때만 과금한다** (6-BQ).
+                        #: 합쳐진 후보(``outcome_key`` 가 같은 것)는 자리를
+                        #: 하나도 차지하지 않는다 — 그런데도 상한을 깎으면
+                        #: 상한이 "보여 줄 것" 이 아니라 "들여다본 것" 을
+                        #: 세게 되고, 늦게 찾은 **새로운** 전개가 그만큼
+                        #: 먼저 막힌다. 실측: 기준 입력에서 한 기준점이
+                        #: 상한 72 를 다 썼는데 살아남은 수순은 65개였다.
+                        if stored:
+                            family = choice_family(path)
+                            ledger.families.add(family)
+                            if node.baseline:
+                                ledger.per_baseline[node.baseline] = (
+                                    ledger.per_baseline.get(node.baseline, 0)
+                                    + 1
+                                )
+                                ledger.per_baseline_families.setdefault(
+                                    node.baseline, set()
+                                ).add(family)
                         if self._results_full(ledger):
                             ledger.note(
                                 ledger.budget_hit, self._candidate_cap_note(),
@@ -3518,7 +3534,7 @@ class BoundedSearch:
         return ContinuationStop.OPEN
 
     def _collect(self, ledger: _Ledger, path, duel, legal, verdict,
-                 meta: "FoundMeta | None" = None) -> None:
+                 meta: "FoundMeta | None" = None) -> bool:
         """
         성공 결과 하나를 **값으로** 모은다 (6-AI §1 · §2).
 
@@ -3528,6 +3544,13 @@ class BoundedSearch:
 
         🔴 **요약을 그 자리에서 뜬다** (:func:`summarize_resources`). 판을
         들고 있으면 뒤의 탐색이 그 판을 더 밟았을 때 요약이 조용히 달라진다.
+
+        🔴 **새 자리를 만들었는가를 돌려준다** (Phase 6-BQ). 부르는 쪽이
+        보관 상한을 **그때만** 과금하기 위해서다 — 합쳐진 후보는 자리를
+        하나도 차지하지 않으므로, 과금하면 상한이 "보여 줄 것" 이 아니라
+        "들여다본 것" 을 세게 된다. 실측: 기준 입력에서 한 기준점의 상한
+        72 가 다 쓰였는데 살아남은 수순은 **65개**였다 — 차이 7이 합쳐져
+        사라진 후보들이 깎아먹은 몫이다.
         """
         meta = FoundMeta() if meta is None else meta
         #: 🔴 **역할을 열쇠에 넣는다** (Phase 6-AL §4). 넣지 않으면 흐름
@@ -3540,7 +3563,7 @@ class BoundedSearch:
             ledger.result_keys[key] = len(ledger.results)
             ledger.result_meta[len(ledger.results)] = meta
             ledger.results.append((tuple(path), summary, verdict.reason))
-            return
+            return True
         ledger.duplicate_results += 1
         ledger.result_dups[where] = ledger.result_dups.get(where, 0) + 1
         kept_path, _kept_summary, _kept_reason = ledger.results[where]
@@ -3569,6 +3592,7 @@ class BoundedSearch:
         ledger.result_meta[where] = dataclasses.replace(
             leader, merged_arrivals=tuple(sorted(arrivals)),
         )
+        return False
 
     # ------------------------------------------------------------------
     def _attempts(
