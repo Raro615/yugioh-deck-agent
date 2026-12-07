@@ -3787,21 +3787,33 @@ class BoundedSearch:
                         " 뜻입니다.",
                     )
                     return None
-                #: 🔴 **다른 기준점의 할 일이 남아 있으면 넘겨 받지 않는다**
-                #: (Phase 6-BQ 후속 §4). 넘겨 받기는 "아무도 쓰지 않는 빈
-                #: 자리" 를 쓰는 것이어야 한다 — 아직 대기 중인 기준점이
-                #: 있으면 그 자리는 그 기준점의 몫이다. 🔴 이 조건이 없으면
+                #: 🔴 **다른 기준점이 아직 대기 중이면, 보여 줄 만큼은
+                #: 남겨 둔다** (Phase 6-BQ 후속 §4). 넘겨 받기는 "아무도 쓰지
+                #: 않는 빈 자리" 를 쓰는 것이어야 한다. 🔴 조건이 없으면
                 #: 6-BE 가 고친 증상이 그대로 돌아온다 (``test_l03``: 보관
                 #: 64 · 기준점별 48 에서 첫 기준점이 후속을 **137개** 받고
-                #: 나머지는 0개였다).
-                if any(count for mark, count in ledger.pending.items()
-                       if mark != (baseline or 0)):
+                #: 나머지는 0개였다). 🔴 반대로 "대기 중이면 아예 금지" 로
+                #: 두면 기본 설정에서 넘겨 받기가 **한 번도 일어나지 않고**
+                #: §4 의 이득이 사라진다 (실측: 72.6초 · 후보 138 →
+                #: **126.7초 · 후보 104** · 스켈레촌 소재 후보 2 → 0).
+                #:
+                #: 그래서 남겨 두는 양을 **결과로 보여 줄 수**
+                #: (:attr:`SearchBudget.max_results`) 로 잡는다 — 새로
+                #: 만든 숫자가 아니라 이미 있는 예산 칸이고, "다른 기준점도
+                #: 적어도 보여 줄 만큼은 담을 수 있다" 를 뜻한다.
+                floor = (
+                    self.budget.max_results
+                    if any(count for mark, count in ledger.pending.items()
+                           if mark != (baseline or 0))
+                    else 0
+                )
+                if floor and len(ledger.families) + floor >= self.candidate_cap:
                     ledger.note(
                         ledger.followup_notes,
-                        "기준점이 보관 상한에 닿았고, **다른 기준점의 할 일이"
-                        " 아직 남아 있어** 전체 보관 상한의 빈 자리를 넘겨"
-                        " 받지 않았습니다 — 🔴 그 자리는 그 기준점의"
-                        " 몫입니다.",
+                        "기준점이 보관 상한에 닿았고, **다른 기준점이 아직"
+                        " 대기 중이어서** 전체 보관 상한의 남은 자리를 넘겨"
+                        " 받지 않았습니다 — 🔴 그 자리는 그 기준점들이 결과로"
+                        " 보여 줄 몫입니다.",
                     )
                     return None
                 ledger.note(
