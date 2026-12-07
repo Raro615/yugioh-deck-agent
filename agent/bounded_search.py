@@ -2449,6 +2449,21 @@ class _Ledger:
     """같은 결과에 닿아 **대표로 합친** 경로 수. 🔴 결과 수를 늘리지 않는다."""
     result_dups: dict = field(default_factory=dict)
     """:attr:`results` 의 자리 → 그 결과에 닿은 **다른 경로**의 수."""
+    pending: dict = field(default_factory=dict)
+    """
+    기준점 번호별로 **지금 대기 중인 노드 수** (Phase 6-BQ 후속 §4).
+
+    🔴 **무엇을 지키는 칸인가.** 6-BE 는 "한 기준점이 후보 풀을 전부
+    채우고 탐색이 끝나는" 것을 막으려고 기준점별 상한을 만들었다. 6-BQ §4
+    가 상한을 넘겨도 **전체 풀의 빈 자리**에 보관하게 하자, 같은 증상이
+    돌아왔다 — ``tests/test_open_search.py::test_l03`` 이 그것을 잡았다
+    (보관 64 · 기준점별 48 에서 첫 기준점이 후속을 **137개** 받고 나머지는
+    0개). 그래서 넘겨 받기에 조건을 붙인다: **다른 기준점의 할 일이 아직
+    대기 중이면 넘겨 받지 않는다.**
+
+    🔴 **열쇠 0 은 "아직 기준점 전" 이다** — 그 노드들도 새 기준점을 찾을
+    수 있으므로 "다른 기준점의 할 일" 로 센다.
+    """
     slot_shape: dict = field(default_factory=dict)
     """
     :attr:`results` 의 자리 → :func:`outcome_shape` (Phase 6-BQ §3).
@@ -3108,6 +3123,10 @@ class BoundedSearch:
                 termination = Termination.BUDGET_EXCEEDED
                 break
             node = stack.pop() if turns is None else turns.take(stack)
+            #: 🔴 **꺼낸 노드는 더 이상 대기가 아니다** (6-BQ 후속 §4).
+            mark = node.baseline or 0
+            if ledger.pending.get(mark):
+                ledger.pending[mark] -= 1
             #: 🔴 **꺼낼 때 한 번 더 본다** — 이 노드가 대기하는 동안 같은
             #: 상태에 더 얕게 닿았으면 이 노드는 할 일이 없다
             #: (:func:`superseded`).
@@ -3663,6 +3682,11 @@ class BoundedSearch:
                 )
         #: 깊이 우선 — 앞쪽 후보를 **먼저** 펼치려면 뒤에서부터 쌓는다.
         stack.extend(reversed(children))
+        #: 🔴 **대기 중인 노드를 기준점별로 센다** (Phase 6-BQ 후속 §4) —
+        #: 넘겨 받기가 다른 기준점의 몫을 먹지 않게 하는 데 쓴다.
+        for child in children:
+            mark = child.baseline or 0
+            ledger.pending[mark] = ledger.pending.get(mark, 0) + 1
         return None
 
     def _stop_of(self, legal, followups: int, depth: int) -> ContinuationStop:
@@ -3761,6 +3785,23 @@ class BoundedSearch:
                         " **전체 보관 상한까지 차서** 받지 못했습니다 — 🔴"
                         " 더 할 수 없다는 뜻이 아니고, 보관할 자리가 없다는"
                         " 뜻입니다.",
+                    )
+                    return None
+                #: 🔴 **다른 기준점의 할 일이 남아 있으면 넘겨 받지 않는다**
+                #: (Phase 6-BQ 후속 §4). 넘겨 받기는 "아무도 쓰지 않는 빈
+                #: 자리" 를 쓰는 것이어야 한다 — 아직 대기 중인 기준점이
+                #: 있으면 그 자리는 그 기준점의 몫이다. 🔴 이 조건이 없으면
+                #: 6-BE 가 고친 증상이 그대로 돌아온다 (``test_l03``: 보관
+                #: 64 · 기준점별 48 에서 첫 기준점이 후속을 **137개** 받고
+                #: 나머지는 0개였다).
+                if any(count for mark, count in ledger.pending.items()
+                       if mark != (baseline or 0)):
+                    ledger.note(
+                        ledger.followup_notes,
+                        "기준점이 보관 상한에 닿았고, **다른 기준점의 할 일이"
+                        " 아직 남아 있어** 전체 보관 상한의 빈 자리를 넘겨"
+                        " 받지 않았습니다 — 🔴 그 자리는 그 기준점의"
+                        " 몫입니다.",
                     )
                     return None
                 ledger.note(
