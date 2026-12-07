@@ -1893,6 +1893,77 @@ def outcome_key(duel: Duel, legal, seat: int) -> tuple:
     )
 
 
+def outcome_shape(summary: ResourceSummary) -> tuple:
+    """
+    두 결과가 **사용자에게 실질적으로 같은 판인가** (Phase 6-BQ §3).
+
+    🔴 **:func:`outcome_key` 를 대신하지 않는다.** 저쪽은 "두 결과를 하나로
+    합쳐도 되는가" 를 보수적으로 (합치기보다 가르는 쪽으로) 판정하고,
+    이쪽은 **한 기준점이 보관 상한을 다 썼을 때 어느 자리를 내줄 수 있는가**
+    만 본다. 그래서 이 열쇠로 결과를 **합치지 않는다** — 자리를 내줄 때도
+    같은 모습의 자리를 **적어도 하나 남긴다**.
+
+    무엇을 보존하는가 — 요청이 명시한 것 그대로다:
+
+    * 필드 위 카드와 **그 아래 붙은 소재** (소재는 카드 ID 로 환산한다)
+    * 묘지 · 제외 · 패 · 마법함정존의 구성과 앞뒷면 · 표시 형식
+    * **사용 제한** (``uses`` · 일반 소환권 · 특수 소환 제한) — 판이 같아도
+      쓸 수 있는 것이 다르면 후속 선택이 달라진다
+    * 턴 수와 페이즈
+
+    무엇을 지우는가 — **개체 번호와 자리 번호뿐이다.** 같은 카드의 두 장
+    중 어느 쪽이 묘지에 갔는지, 세트한 두 장의 좌우 순서가 어떤지는
+    사용자가 고르는 전개를 바꾸지 않는다. 🔴 **특정 카드명 · 카드 ID 를
+    알지 못한다** — 어떤 패에서도 같은 규칙이다.
+
+    🔴 **한계.** 개체 번호를 지우므로, 개체마다 걸리는 제약(``kind`` 가
+    ``card`` 인 사용 기록)은 **그 개체의 카드 ID** 로 환산해 본다. 같은
+    카드명 두 장에 서로 다르게 걸린 제약은 이 열쇠에서 같아 보일 수 있다 —
+    그래서 이 열쇠는 **합치는 데 쓰지 않고**, 같은 모습의 자리가 **둘 이상
+    있을 때만** 그중 하나를 내주는 데 쓴다.
+    """
+    owner: dict = {}
+    for zone in summary.zones:
+        for slot in zone.cards:
+            owner[slot.instance] = slot.card_id
+
+    def ident(value) -> int:
+        #: 🔴 가려진 카드(``CONCEALED_CARD`` 는 ``None``) 와 카드 ID 를
+        #: 한 줄에 정렬하려면 숫자여야 한다 — 가려진 쪽은 -1 로 적는다.
+        return -1 if value is None else int(value)
+
+    zones = []
+    for zone in sorted(summary.zones, key=lambda z: (z.seat, z.zone)):
+        if zone.counted_only:
+            zones.append((zone.seat, zone.zone, zone.size, ()))
+            continue
+        cards = tuple(sorted(
+            (ident(slot.card_id), bool(slot.face_up), str(slot.position),
+             tuple(sorted(ident(owner.get(m, m)) for m in slot.materials)))
+            for slot in zone.cards
+        ))
+        zones.append((zone.seat, zone.zone, zone.size, cards))
+
+    uses = tuple(sorted(
+        (record.kind,
+         -1 if record.seat is None else int(record.seat),
+         ident(owner.get(record.instance, record.instance)
+               if record.kind == "card" else record.card_id),
+         -1 if record.ordinal is None else int(record.ordinal),
+         record.label if record.kind in ("summon", "rule") else "",
+         record.count)
+        for record in summary.uses
+    ))
+    return (
+        summary.turn_number,
+        summary.phase,
+        tuple(zones),
+        uses,
+        bool(summary.normal_summon_used),
+        tuple(sorted(summary.limits)),
+    )
+
+
 def representative_order(path: "tuple[PathStep, ...]") -> tuple:
     """
     같은 결과에 닿은 경로들 중 **대표를 고르는 결정론적 기준** (§2).
@@ -2378,6 +2449,28 @@ class _Ledger:
     """같은 결과에 닿아 **대표로 합친** 경로 수. 🔴 결과 수를 늘리지 않는다."""
     result_dups: dict = field(default_factory=dict)
     """:attr:`results` 의 자리 → 그 결과에 닿은 **다른 경로**의 수."""
+    slot_shape: dict = field(default_factory=dict)
+    """
+    :attr:`results` 의 자리 → :func:`outcome_shape` (Phase 6-BQ §3).
+
+    🔴 **교체의 희생자를 고르는 데만 쓴다.** 결과를 합치는 열쇠는 그대로
+    :func:`outcome_key` 다.
+    """
+    slot_baseline: dict = field(default_factory=dict)
+    """
+    :attr:`results` 의 자리 → 그 자리를 만든 **기준점 번호** (Phase 6-BQ).
+
+    🔴 **기준점을 모은 자리는 여기에 없다** (``None`` 으로 두지 않고 아예
+    넣지 않는다) — 기준점 기록은 교체 대상이 아니다.
+    """
+    slot_family: dict = field(default_factory=dict)
+    """:attr:`results` 의 자리 → 그 자리의 :func:`choice_family` (6-BQ)."""
+    replaced_results: int = 0
+    """
+    보관 상한이 다 찬 기준점에서 **자리를 내주고 새 전개를 받은** 횟수
+    (Phase 6-BQ §3). 🔴 :attr:`duplicate_results` 와 다른 사실이다 —
+    그쪽은 **합쳐진** 것이고 이쪽은 **밀려난** 것이다.
+    """
     result_meta: dict = field(default_factory=dict)
     """
     :attr:`results` 의 자리 → :class:`FoundMeta` (Phase 6-AL).
@@ -3401,12 +3494,49 @@ class BoundedSearch:
                                     " 아니고, 남은 탐색 예산을 다른"
                                     " 기준점이 쓰게 한 것입니다.",
                                 )
+                            #: 🔴 **상한에 닿아도 "같은 판이 두 자리를
+                            #: 차지한 곳" 은 내줄 수 있다** (Phase 6-BQ §3).
+                            #: 펼치는 것은 그대로 멈춘다 — 실측에서 이
+                            #: ``continue`` 가 남은 노드를 다른 기준점에
+                            #: 쓰게 하고, 그 덕분에 찾던 전개가 **생성되기
+                            #: 때문**이다 (상한을 풀면 생성 자체가 0회가
+                            #: 되었다). 그래서 멈추는 것은 **펼치기**이고,
+                            #: 여기서 바꾸는 것은 **보관**뿐이다.
+                            if settled and child_followups >= 1:
+                                self._collect(
+                                    ledger, path, child_duel, child_legal,
+                                    verdict,
+                                    FoundMeta(
+                                        role=ResultRole.CONTINUED,
+                                        reached_at=node.reached_at,
+                                        followup_actions=child_followups,
+                                        followup_flow=(
+                                            len(path) - node.reached_at
+                                            - child_followups
+                                        ),
+                                        goal_kept=verdict.present,
+                                        stop=self._stop_of(
+                                            child_legal, child_followups,
+                                            child_depth,
+                                        ),
+                                    ),
+                                    baseline=node.baseline,
+                                    replace_when_full=True,
+                                )
                             continue
                     if settled and child_followups >= 1:
                         #: 🔴 **정리된 결정 지점에서만 수집한다** (§4) — 중간
                         #: 상태를 결과로 내놓지 않는다. 흐름 행동만 한 자리는
                         #: 수집하지 않고(판이 그대로다) 계속 펼친다.
-                        stored = self._collect(
+                        #: 🔴 **새 자리를 만들었을 때만 과금한다** (6-BQ) —
+                        #: 과금은 :meth:`_collect` 안에서 한다. 합쳐진
+                        #: 후보(``outcome_key`` 가 같은 것)는 자리를 하나도
+                        #: 차지하지 않는다 — 그런데도 상한을 깎으면 상한이
+                        #: "보여 줄 것" 이 아니라 "들여다본 것" 을 세게
+                        #: 되고, 늦게 찾은 **새로운** 전개가 그만큼 먼저
+                        #: 막힌다. 실측: 기준 입력에서 한 기준점이 상한 72
+                        #: 를 다 썼는데 살아남은 수순은 65개였다.
+                        self._collect(
                             ledger, path, child_duel, child_legal, verdict,
                             FoundMeta(
                                 role=ResultRole.CONTINUED,
@@ -3421,25 +3551,8 @@ class BoundedSearch:
                                     child_legal, child_followups, child_depth
                                 ),
                             ),
+                            baseline=node.baseline,
                         )
-                        #: 🔴 **새 자리를 만들었을 때만 과금한다** (6-BQ).
-                        #: 합쳐진 후보(``outcome_key`` 가 같은 것)는 자리를
-                        #: 하나도 차지하지 않는다 — 그런데도 상한을 깎으면
-                        #: 상한이 "보여 줄 것" 이 아니라 "들여다본 것" 을
-                        #: 세게 되고, 늦게 찾은 **새로운** 전개가 그만큼
-                        #: 먼저 막힌다. 실측: 기준 입력에서 한 기준점이
-                        #: 상한 72 를 다 썼는데 살아남은 수순은 65개였다.
-                        if stored:
-                            family = choice_family(path)
-                            ledger.families.add(family)
-                            if node.baseline:
-                                ledger.per_baseline[node.baseline] = (
-                                    ledger.per_baseline.get(node.baseline, 0)
-                                    + 1
-                                )
-                                ledger.per_baseline_families.setdefault(
-                                    node.baseline, set()
-                                ).add(family)
                         if self._results_full(ledger):
                             ledger.note(
                                 ledger.budget_hit, self._candidate_cap_note(),
@@ -3534,7 +3647,9 @@ class BoundedSearch:
         return ContinuationStop.OPEN
 
     def _collect(self, ledger: _Ledger, path, duel, legal, verdict,
-                 meta: "FoundMeta | None" = None) -> bool:
+                 meta: "FoundMeta | None" = None, *,
+                 baseline: "int | None" = None,
+                 replace_when_full: bool = False) -> "int | None":
         """
         성공 결과 하나를 **값으로** 모은다 (6-AI §1 · §2).
 
@@ -3545,12 +3660,23 @@ class BoundedSearch:
         🔴 **요약을 그 자리에서 뜬다** (:func:`summarize_resources`). 판을
         들고 있으면 뒤의 탐색이 그 판을 더 밟았을 때 요약이 조용히 달라진다.
 
-        🔴 **새 자리를 만들었는가를 돌려준다** (Phase 6-BQ). 부르는 쪽이
-        보관 상한을 **그때만** 과금하기 위해서다 — 합쳐진 후보는 자리를
-        하나도 차지하지 않으므로, 과금하면 상한이 "보여 줄 것" 이 아니라
-        "들여다본 것" 을 세게 된다. 실측: 기준 입력에서 한 기준점의 상한
-        72 가 다 쓰였는데 살아남은 수순은 **65개**였다 — 차이 7이 합쳐져
-        사라진 후보들이 깎아먹은 몫이다.
+        🔴 **쓴 자리를 돌려준다** (Phase 6-BQ). 합쳐졌으면 ``None`` 이다 —
+        부르는 쪽이 보관 상한을 **자리를 만들었을 때만** 과금하기 위해서다.
+        합쳐진 후보는 자리를 하나도 차지하지 않으므로, 과금하면 상한이
+        "보여 줄 것" 이 아니라 "들여다본 것" 을 세게 된다. 실측: 기준
+        입력에서 한 기준점의 상한 72 가 다 쓰였는데 살아남은 수순은
+        **65개**였다 — 차이 7이 합쳐져 사라진 후보들이 깎아먹은 몫이다.
+
+        🔴 **과금을 이 안에서 한다** (Phase 6-BQ §3). ``baseline`` 을 주면
+        :attr:`_Ledger.families` · :attr:`_Ledger.per_baseline` ·
+        :attr:`_Ledger.per_baseline_families` 를 여기서 함께 고친다 —
+        교체가 생기면 **더하는 것만으로는 맞지 않고** 자리별 기록에서 다시
+        세어야 하므로, 두 곳에 흩어 두면 조용히 갈라진다.
+
+        🔴 **``replace_when_full`` 은 "같은 판이 차지한 자리 하나를
+        내준다" 는 뜻이다** (§3). 상한이 다 찬 기준점에서만 쓴다. 내줄
+        자리가 없으면 아무것도 바꾸지 않고 ``None`` 을 돌려준다 —
+        **상한을 넘기지 않는다.**
         """
         meta = FoundMeta() if meta is None else meta
         #: 🔴 **역할을 열쇠에 넣는다** (Phase 6-AL §4). 넣지 않으면 흐름
@@ -3560,10 +3686,16 @@ class BoundedSearch:
         summary = summarize_resources(duel, self.goal.seat)
         where = ledger.result_keys.get(key)
         if where is None:
-            ledger.result_keys[key] = len(ledger.results)
-            ledger.result_meta[len(ledger.results)] = meta
+            if replace_when_full:
+                return self._replace_slot(
+                    ledger, key, path, summary, verdict, meta, baseline,
+                )
+            slot = len(ledger.results)
+            ledger.result_keys[key] = slot
+            ledger.result_meta[slot] = meta
             ledger.results.append((tuple(path), summary, verdict.reason))
-            return True
+            self._charge(ledger, slot, path, summary, baseline)
+            return slot
         ledger.duplicate_results += 1
         ledger.result_dups[where] = ledger.result_dups.get(where, 0) + 1
         kept_path, _kept_summary, _kept_reason = ledger.results[where]
@@ -3592,7 +3724,127 @@ class BoundedSearch:
         ledger.result_meta[where] = dataclasses.replace(
             leader, merged_arrivals=tuple(sorted(arrivals)),
         )
-        return False
+        if takes_over:
+            #: 🔴 **대표가 바뀌면 그 자리의 수순 묶음도 바뀐다** (6-BQ §3) —
+            #: 상한을 세는 단위가 수순 묶음이므로, 바꾸지 않으면 장부가
+            #: 보관 내용과 갈라진다.
+            ledger.slot_family[where] = choice_family(path)
+            self._recount(ledger)
+        return None
+
+    # ------------------------------------------------------------------
+    def _charge(self, ledger: _Ledger, slot: int, path, summary,
+                baseline: "int | None") -> None:
+        """**새로 만든 자리**를 장부에 올린다 (Phase 6-BQ §3)."""
+        family = choice_family(path)
+        ledger.slot_shape[slot] = outcome_shape(summary)
+        ledger.slot_family[slot] = family
+        if baseline is None:
+            return
+        ledger.slot_baseline[slot] = baseline
+        ledger.families.add(family)
+        ledger.per_baseline[baseline] = (
+            ledger.per_baseline.get(baseline, 0) + 1
+        )
+        ledger.per_baseline_families.setdefault(baseline, set()).add(family)
+
+    def _recount(self, ledger: _Ledger) -> None:
+        """
+        자리별 기록에서 **상한의 단위를 다시 센다** (Phase 6-BQ §3).
+
+        🔴 **더하고 빼지 않는다.** 교체는 한 자리의 수순 묶음을 **바꾸는**
+        일이므로, 빠진 묶음이 다른 자리에도 있는지 확인해야 한다 — 빼기만
+        하면 아직 들고 있는 묶음을 장부에서 지우고, 더하기만 하면 내준
+        묶음이 영원히 상한을 깎는다.
+        """
+        per: dict = {}
+        for slot, baseline in ledger.slot_baseline.items():
+            per.setdefault(baseline, set()).add(ledger.slot_family[slot])
+        ledger.per_baseline_families = per
+        ledger.families = {
+            ledger.slot_family[slot] for slot in ledger.slot_baseline
+        }
+
+    def _replace_slot(self, ledger: _Ledger, key, path, summary, verdict,
+                      meta: "FoundMeta", baseline: "int | None") -> "int | None":
+        """
+        같은 기준점이 **같은 판으로 차지한 자리 하나**를 새 전개에 내준다
+        (Phase 6-BQ §3).
+
+        규칙 — 🔴 **카드 이름도, 카드 ID 도, 패의 사정도 보지 않는다.**
+
+        1. 새 후보의 :func:`outcome_shape` 가 **이미 이 기준점에 있으면**
+           아무것도 하지 않는다. 그 모습을 한 자리 더 늘리는 일이기 때문이다.
+        2. 그렇지 않으면 이 기준점의 자리들을 모습별로 묶고, **두 자리
+           이상**을 차지한 묶음 중 가장 큰 것을 고른다 (동률이면 늦게 들어온
+           자리). 그 묶음의 **가장 늦게 들어온 자리**를 내준다.
+        3. 🔴 **모습마다 적어도 한 자리는 남는다.** 그래서 교체는 "보여 줄
+           전개 하나를 지우는" 일이 아니라 "같은 전개의 중복 하나를 다른
+           전개로 바꾸는" 일이다.
+        4. 🔴 **다른 기준점의 자리는 건드리지 않는다** — 6-BE 가 세운 기준점
+           간 공정성이 그대로 남는다.
+
+        🔴 **자리 번호를 옮기지 않는다.** 내준 자리에 **제자리에서** 새
+        후보를 써 넣고, 그 자리의 열쇠 · 메모 · 합쳐진 경로 수 · 모습 ·
+        수순 묶음을 **함께** 고친다. 자리 번호가 그대로이므로 사용자에게
+        보여 준 번호가 다른 전개를 열지 않는다 (번호는 탐색이 끝난 뒤
+        ``자리 + 1`` 로 붙는다).
+        """
+        if baseline is None:
+            return None
+        shape = outcome_shape(summary)
+        groups: dict = {}
+        for slot, mark in ledger.slot_baseline.items():
+            if mark == baseline:
+                groups.setdefault(ledger.slot_shape[slot], []).append(slot)
+        if shape in groups:
+            ledger.note(
+                ledger.followup_notes,
+                "기준점이 보관 상한에 닿은 뒤 찾은 전개가 **이미 보관한"
+                " 판과 같은 모습**이어서 자리를 바꾸지 않았습니다 — 🔴 같은"
+                " 모습을 한 자리 더 늘리는 일이기 때문입니다.",
+            )
+            return None
+        victim: "int | None" = None
+        rank: "tuple | None" = None
+        for slots in groups.values():
+            if len(slots) < 2:
+                continue
+            here = (len(slots), max(slots))
+            if rank is None or here > rank:
+                rank, victim = here, max(slots)
+        if victim is None:
+            ledger.note(
+                ledger.followup_notes,
+                "기준점이 보관 상한에 닿았고, 보관한 후보 중 **같은 판이 두"
+                " 자리를 차지한 것이 없어** 자리를 내주지 못했습니다 — 🔴"
+                " 상한을 넘기지 않았고, 그 전개는 이번 목록에 없습니다.",
+            )
+            return None
+        old_key = next(
+            (one for one, slot in ledger.result_keys.items() if slot == victim),
+            None,
+        )
+        #: 🔴 **내준 자리의 열쇠를 반드시 지운다.** 남겨 두면 나중에 그
+        #: 결과에 닿은 경로가 **다른 전개가 들어앉은 자리**에 합쳐진다 —
+        #: 그러면 요약과 첨부가 다른 후보를 가리킨다.
+        if old_key is not None:
+            del ledger.result_keys[old_key]
+        ledger.result_keys[key] = victim
+        ledger.results[victim] = (tuple(path), summary, verdict.reason)
+        ledger.result_meta[victim] = meta
+        ledger.result_dups.pop(victim, None)
+        ledger.slot_shape[victim] = shape
+        ledger.slot_family[victim] = choice_family(path)
+        ledger.replaced_results += 1
+        self._recount(ledger)
+        ledger.note(
+            ledger.followup_notes,
+            "기준점이 보관 상한에 닿은 뒤, **같은 판이 두 자리 이상을"
+            " 차지한 곳에서 한 자리를 새 전개에 내주었습니다** — 🔴 모습마다"
+            " 적어도 한 자리는 남겼고, 상한과 다른 기준점의 몫은 그대로입니다.",
+        )
+        return victim
 
     # ------------------------------------------------------------------
     def _attempts(
@@ -4196,6 +4448,7 @@ __all__ = [
     "BoundedSearchError",
     "CHOICE_BRANCHING_UNAVAILABLE",
     "CONCEALED_CARD",
+    "outcome_shape",
     "CardSlot",
     "ContinuationStop",
     "choice_family",
