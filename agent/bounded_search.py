@@ -2310,21 +2310,6 @@ class _Node:
     이 노드가 **어느 기준점에서 나왔는가** (Phase 6-BD §5). 0 이면 아직
     기준점 전이다. 🔴 ``share_baselines`` 가 거짓이면 쓰이지 않는다.
     """
-    resumed: bool = False
-    """
-    이 노드가 **미룬 줄에서 꺼내진 가지**인가 (Phase 6-BQ 후속 §3).
-
-    🔴 **상한은 한 가지를 한 번만 미룬다.** 참이면 :meth:`BoundedSearch.
-    _open` 의 기준점별 상한 검사를 지나친다 — 차례가 온 가지를 다시 줄
-    끝으로 보내면 그 가지는 **영원히 끝나지 않는다.**
-
-    🔴 **실측이 이 칸을 만들었다.** 다시 미루게 두었을 때, B 로 가는 판은
-    줄에 들어갔지만 (엑시즈 소환 → 유발 창은 *정리되지 않은* 자리이므로
-    보관되지도 않고 줄 끝으로 간다) 부착까지 두 번 더 줄을 돌아야 했고,
-    그 전에 전체 보관 상한이 차서 탐색이 끝났다 — 기본 예산에서 후보 128 ·
-    노드 191 · B **0건**, 전체 보관 상한을 128 로 올려도 후보 162 · 노드
-    283 · B **0건**이었다.
-    """
 
 
 class _BaselineTurns:
@@ -2466,29 +2451,22 @@ class _Ledger:
     """:attr:`results` 의 자리 → 그 결과에 닿은 **다른 경로**의 수."""
     deferred: list = field(default_factory=list)
     """
-    기준점별 상한에 닿아 **미뤄 둔** 노드들 (Phase 6-BQ 후속 §3).
+    기준점별 상한에 닿아 **미뤄 둔** 노드들 (Phase 6-BQ §5).
 
-    🔴 **버린 것이 아니다.** 6-BE 가 상한에서 멈춘 이유는 "남은 노드 예산을
-    **다른 기준점**이 쓰게 한다" 였다 — 그것은 **순서**의 요구이고 포기의
-    요구가 아니다. 그래서 상한에 닿은 가지는 이 줄에 세워 두고, 스택의 맨
-    위가 **이미 상한에 닿은 기준점**의 것일 때 (= 아직 상한에 닿지 않은
-    기준점의 할 일이 없을 때) 이 줄에서 **먼저 들어온 것부터** 꺼낸다.
+    🔴 **버린 것이 아니다.** 스택이 비어 — 즉 **다른 기준점이 더 펼칠 것이
+    없을 때** — 이 줄에서 꺼내 이어 펼친다. 그래서 6-BE 가 세운 "남은 노드
+    예산을 다른 기준점이 쓰게 한다" 는 성질은 그대로이고, 아무도 쓰지 않은
+    예산만 이쪽이 쓴다.
 
-    🔴 **왜 먼저 들어온 것부터인가.** 상한에 닿은 뒤의 스택은 그 기준점의
-    **깊은** 가지들이고, 이 줄은 상한에 닿은 **그 시점의 전선**이다. 상한이
-    실측으로 이득을 준 이유가 바로 "깊이 파기를 멈추고 전선을 넓게 훑는" 것
-    이었으므로 (6-BQ: 같은 입력에서 노드 400 → 209 · 후보 96 → 138), 이어
-    펼치는 순서도 **폭 우선**으로 둔다.
-
-    🔴 **실측이 이 칸을 만들었다.** 스켈레촌이 제외돼 있고 롱기르수를
-    딩기르수의 소재로 쓸 수 있는 **정리된** 판이 기준 패에서 **2곳**
-    생겼다 (둘 다 걸음 9 · 후속 6). 그때 노드는 176/400 · 185/400 이고
-    전체 보관은 82/96 · 87/96 이었다 — 🔴 **예산이 남아 있는데 그 자식을
-    쌓지 않고 버렸다.** 상한에 걸려 거절된 자식은 모두 78개였고 그중 71개가
-    정리된 판이었다.
+    🔴 **실측이 이 칸을 만들었다.** 기준 입력에서 찾던 전개가 필요한 판은
+    **걸음 8에 실제로 생겼고** 그 자리에서 엑시즈 소환이 허용 후보였다
+    (보류 0건). 그런데 그때 기준점 보관이 82, 상한이 72 여서 그 노드를
+    펼치지 않고 버렸다 — 그 순간 노드는 176/400, 전체 보관은 82/96 이었고,
+    실행은 결국 **400 중 209 노드만 쓰고** 끝났다. 남은 224 노드를 쓸
+    기준점이 없었기 때문이다.
     """
-    deferred_taken: int = 0
-    """미룬 줄에서 **꺼내 펼친** 노드 수 (Phase 6-BQ 후속 §3)."""
+    deferred_resumed: int = 0
+    """미뤄 둔 줄에서 **다시 꺼낸** 횟수 (Phase 6-BQ §5)."""
     slot_shape: dict = field(default_factory=dict)
     """
     :attr:`results` 의 자리 → :func:`outcome_shape` (Phase 6-BQ §3).
@@ -3132,6 +3110,21 @@ class BoundedSearch:
         turns = _BaselineTurns() if self.budget.rotate_baselines else None
 
         while stack or ledger.deferred:
+            if not stack:
+                #: 🔴 **미뤄 둔 가지를 꺼낸다** (Phase 6-BQ §5). 여기 닿았
+                #: 다는 것은 **다른 기준점이 더 펼칠 것이 없다**는 뜻이다 —
+                #: 그래서 이 줄을 꺼내는 일이 다른 기준점의 몫을 빼앗지
+                #: 않는다. 미룬 순서대로 (앞에 미룬 것을 먼저) 펼치려면
+                #: 뒤에서부터 쌓는다 (스택이 끝에서 꺼내므로).
+                stack.extend(reversed(ledger.deferred))
+                ledger.deferred = []
+                ledger.deferred_resumed += 1
+                ledger.note(
+                    ledger.followup_notes,
+                    "보관 상한에 닿아 **미뤄 두었던 가지**를, 다른 기준점이"
+                    " 더 펼칠 것이 없어진 뒤에 이어서 펼쳤습니다 — 🔴 남은"
+                    " 탐색 예산을 쓰지 않고 버리지 않기 위해서입니다.",
+                )
             if self.budget.many and self._results_full(ledger):
                 #: 🔴 **결과 상한에 닿았다.** 그 사실을 종료 사유에 남긴다
                 #: (:meth:`_open` 이 이미 적었다) — "다 찾았다" 가 아니다.
@@ -3147,7 +3140,7 @@ class BoundedSearch:
                 )
                 termination = Termination.BUDGET_EXCEEDED
                 break
-            node = self._take_next(stack, ledger, turns)
+            node = stack.pop() if turns is None else turns.take(stack)
             #: 🔴 **꺼낼 때 한 번 더 본다** — 이 노드가 대기하는 동안 같은
             #: 상태에 더 얕게 닿았으면 이 노드는 할 일이 없다
             #: (:func:`superseded`).
@@ -3163,47 +3156,8 @@ class BoundedSearch:
                 break
         else:
             #: 🔴 스택이 **비어서** 끝났다 — 지정된 범위를 끝까지 펼쳤다.
-            #: 🔴 미룬 줄까지 비어야 한다 (Phase 6-BQ 후속 §3) — 고리 조건이
-            #: 둘을 함께 보므로 여기 닿았다면 둘 다 비었다.
             ledger.stack_emptied = True
         return self._classify(termination, found, ledger), found
-
-    def _take_next(self, stack: list, ledger: _Ledger, turns):
-        """
-        다음에 펼칠 노드를 고른다 (Phase 6-BQ 후속 §3).
-
-        🔴 **아직 상한에 닿지 않은 기준점이 늘 먼저다.** 스택의 맨 위가 그런
-        노드면 그대로 꺼낸다 — 6-BE 가 세운 "남은 예산을 다른 기준점이 쓰게
-        한다" 는 성질이 그대로 남는다.
-
-        🔴 **그런 할 일이 없을 때만 미룬 줄을 꺼낸다**, 그리고 **먼저 들어온
-        것부터** 꺼낸다 (폭 우선). 그러지 않으면 상한에 닿은 뒤의 깊은
-        가지들이 다시 예산을 가져가고, 상한이 준 이득(전선을 넓게 훑는
-        것)이 사라진다.
-
-        🔴 **기준점을 돌려 꺼내는 설정(``rotate_baselines``)은 그대로 둔다** —
-        그 설정이 켜져 있으면 미룬 줄은 스택이 빈 뒤에만 꺼낸다.
-        """
-        if turns is not None:
-            if stack:
-                return turns.take(stack)
-            ledger.deferred_taken += 1
-            rotated = ledger.deferred.pop(0)
-            rotated.resumed = True
-            return rotated
-        if stack:
-            top = stack[-1]
-            capped = (
-                top.baseline is not None
-                and top.baseline in ledger.baselines_capped
-            )
-            if not capped or not ledger.deferred:
-                return stack.pop()
-        ledger.deferred_taken += 1
-        taken = ledger.deferred.pop(0)
-        #: 🔴 **차례가 왔다는 표시** — 이 가지는 다시 미뤄지지 않는다.
-        taken.resumed = True
-        return taken
 
     @staticmethod
     def _classify(termination, found, ledger: _Ledger) -> Termination:
@@ -3528,9 +3482,7 @@ class BoundedSearch:
                     #: 그래도 0건이었다. 그래서 여기서 **함께** 멈추는
                     #: 6-BE 의 모양을 그대로 둔다.
                     quota = self.budget.max_candidates_per_baseline
-                    #: 🔴 **미룬 줄에서 꺼낸 가지는 다시 미루지 않는다**
-                    #: (Phase 6-BQ 후속 §3 — :attr:`_Node.resumed`).
-                    if quota and node.baseline and not node.resumed:
+                    if quota and node.baseline:
                         #: 🔴 **세는 단위는 "서로 다른 수순" 이다**
                         #: (Phase 6-BI — :func:`choice_family`). 한 자리의
                         #: 선택 조합이 한 기준점의 상한을 가져가면, 그 상한이
@@ -3575,22 +3527,6 @@ class BoundedSearch:
                                     " 아니고, 남은 탐색 예산을 다른"
                                     " 기준점이 쓰게 한 것입니다.",
                                 )
-                            #: 🔴 **"버리지 말고 미룬다" 를 넣어 보고
-                            #: 되돌렸다** (Phase 6-BQ §5). 여기서 가지를
-                            #: 줄에 세워 두고 스택이 빌 때 꺼내게 해 보았다 —
-                            #: 6-BE 가 멈춘 이유는 "남은 노드를 다른 기준점이
-                            #: 쓰게 한다" 는 **순서**의 요구이고 포기의 요구가
-                            #: 아니기 때문이다. 실측: 기본 설정에서는 그 줄이
-                            #: **한 번도 꺼내지지 않았다** (후보 138 · 노드
-                            #: 209 · 72.6초 — 넣기 전과 한 건도 다르지 않다).
-                            #: 그 전에 전체 보관 상한이 차서 고리가 끝나기
-                            #: 때문이다. 전체 보관 상한만 128 로 올리면 줄이
-                            #: 꺼내지지만 (노드 **323** · 후보 **205** ·
-                            #: 103.3초), 찾던 전개가 필요한 **그 두 노드는
-                            #: 그래도 펼쳐지지 않았다** (미룬 2개 · 펼쳐진
-                            #: 0개 · 건너뛴 노드 0). 효과가 확인되지 않아
-                            #: 되돌리고 수치만 남긴다.
-                            #:
                             #: 🔴 **상한에 닿아도 "같은 판이 두 자리를
                             #: 차지한 곳" 은 내줄 수 있다** (Phase 6-BQ §3).
                             #: 펼치는 것은 그대로 멈춘다 — 실측에서 이
@@ -3620,13 +3556,11 @@ class BoundedSearch:
                                     baseline=node.baseline,
                                     replace_when_full=True,
                                 )
-                            #: 🔴 **펼치기를 버리지 않고 미룬다** (6-BQ 후속
-                            #: §3). 실측: 여기서 버려진 자식 78개 중 71개가
-                            #: **정리된 판**이었고, 그 안에 B(롱기르수 위 +
-                            #: 제외된 스켈레촌)로 가는 자리가 **2곳** 있었다 —
-                            #: 둘 다 걸음 9에서 롱기르수를 소재로 쓰는 딩기르수
-                            #: 엑시즈가 **허용 후보**였고, 그때 노드는 176/400 ·
-                            #: 185/400 이었다. 🔴 예산이 남아 있는데 버린 것이다.
+                            #: 🔴 **펼치기를 버리지 않고 미룬다** (6-BQ §5).
+                            #: 6-BE 가 멈춘 이유는 "남은 노드를 다른 기준점이
+                            #: 쓰게 한다" 였다 — 그것은 **순서**의 요구이고
+                            #: 포기의 요구가 아니다. 그래서 여기서는 줄만
+                            #: 세우고, 스택이 빌 때 (:meth:`_drive`) 꺼낸다.
                             if self.budget.dedup:
                                 admitted = admit(
                                     ledger.seen,
@@ -3722,9 +3656,6 @@ class BoundedSearch:
                         Simulator(child_duel), path, child_depth, child_legal,
                         reached_at=node.reached_at,
                         followups=child_followups, baseline=node.baseline,
-                        #: 🔴 **이어 받는다** — 차례가 온 가지의 자식도 그
-                        #: 가지의 일부다 (Phase 6-BQ 후속 §3).
-                        resumed=node.resumed,
                     ))
                     continue
 
