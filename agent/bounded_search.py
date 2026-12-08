@@ -3441,9 +3441,21 @@ class BoundedSearch:
            그 사이, **형제들이 깊이 내려가는 동안 버려진** 자리다 — 그리고
            그 자리는 "합법 행동이 있었는데 기준점 · 가지 몫이 차서 자식을
            쌓지 못한" 것이므로 **장부가 이미 표시해 두고 있다.**
-        2. 그다음은 후속 행동이 **많은** 후보 먼저 — 남은 걸음이 적어 소환과
-           효과 해결까지 닿기 쉽다.
+        2. 그다음은 후속 행동이 **적은** 후보 먼저 — 🔴 **방향을 실측으로
+           뒤집었다** (Phase 6-BR §3). 많은 쪽부터 고르면 후속 상한
+           (``max_followup_actions``) 직전의 자리가 잡혀 **한 수밖에 남지
+           않는다** — 소환 하나와 효과 해결 하나를 더 하려면 적어도 두 수가
+           남아 있어야 한다. 기준 입력에서 "표적 전단계 판" 의 되밟기 순위가
+           34 · 42 번째에서 **13 · 21 번째**로 올라왔다.
         3. 동률이면 :func:`representative_order` — 결정론을 위해서다.
+
+        🔴 **이 순서로도 닿지 못하는 것이 남아 있다** (보고서 §75.6):
+        순서 앞쪽이 **같은 깊이의 형제 자리들로 채워지고**, 그 줄들이 같은
+        구역을 먼저 지나가면서 (중복 제거 열쇠에 남은 후속 예산이 들어가
+        있어 형제들끼리 열쇠가 겹친다) 뒤에 오는 줄이 새 판을 만들지 못한다 —
+        실측: 표적 자리를 **첫 줄로 강제하면** 되밟기 몫 15 노드만으로도 새
+        전개가 나왔고, 같은 자리를 14번째 줄로 두면 그 판이 **한 번도 만들어
+        지지 않았다**.
 
         🔴 **기준점 기록(``first_arrival``)은 되밟지 않는다** — 그 자리에는
         아직 후속이 없고, 첫 탐색이 이미 그 자리에서 갈라 보았다.
@@ -3458,7 +3470,7 @@ class BoundedSearch:
                 continue
             rows.append((
                 0 if slot in ledger.slot_capped else 1,
-                -(meta.followup_actions or 0),
+                (meta.followup_actions or 0),
                 representative_order(path),
                 slot,
             ))
@@ -3566,19 +3578,34 @@ class BoundedSearch:
             )
             before_nodes = ledger.nodes
             before_results = len(ledger.results)
+            #: 🔴 **한 줄이 몫을 전부 먹지 못하게 한다** (Phase 6-BR §3).
+            #: 실측: 줄 몫을 두지 않았을 때 **첫 줄이 100 노드를 다 썼다**
+            #: (새 후보 58 · 다른 줄 0). 줄 수로 나눈 몫만 쓰게 하면 서로
+            #: 다른 자리가 각자 복원된다.
+            share = (max(1, reserve // lines) if lines else reserve)
+            line_cap = min(self._node_cap(), ledger.nodes + share)
             ledger.revisit_lines += 1
             ledger.note(
                 ledger.revisit_notes,
-                f"되밟기 {ledger.revisit_lines}: 후속 "
-                f"{meta.followup_actions or 0}걸음에서 **합법 행동이 남은 채**"
-                f" 멈춘 후보를 복원하고, 그 자리의 수 {len(playable)}개를 이어"
-                " 탐색했습니다 — 🔴 행동과 대상은 매 걸음 엔진에서 다시"
-                " 구했습니다.",
+                f"되밟기 {ledger.revisit_lines}: **후보 {_slot + 1}번**"
+                f" (후속 {meta.followup_actions or 0}걸음) 에서 **합법 행동이"
+                " 남은 채** 멈춘 자리를 복원하고, 그 자리의 수"
+                f" {len(playable)}개를 이어 탐색했습니다 — 🔴 행동과 대상은"
+                " 매 걸음 엔진에서 다시 구했습니다.",
             )
             #: 🔴 **확장은 첫 탐색과 같은 고리다** — :meth:`_open` 이 자식을
             #: 쌓고, 여기서는 그 스택을 깊이 우선으로 비운다.
             stack = [node]
             while stack:
+                if ledger.nodes >= line_cap:
+                    #: 🔴 줄 몫을 다 쓴 것은 **예산에 걸린 것과 다르다** —
+                    #: 전체 몫이 남아 있으면 다음 줄이 이어 쓴다.
+                    if ledger.nodes >= self._node_cap():
+                        ledger.note(
+                            ledger.budget_hit,
+                            f"max_nodes={self._node_cap()}",
+                        )
+                    break
                 if ledger.nodes >= self._node_cap():
                     ledger.note(
                         ledger.budget_hit,
