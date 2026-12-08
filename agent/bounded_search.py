@@ -316,10 +316,15 @@ class SearchBudget:
     돌려서는 해결되지 않았다 (§74.4 · §74.5) — 남은 길은 **끝까지 내려간
     경로를 되밟아 그 자리의 다른 행동을 이어 탐색하는** 것이다.
     """
-    max_revisit_lines: int = 2
+    max_revisit_lines: int = 0
     """
-    되밟기에서 **몇 줄**을 다시 볼 것인가 (Phase 6-BR). 한 줄은 "경로 하나의
-    한 자리에서 다른 행동으로 갈라 계속 펼치기" 다.
+    되밟기에서 **몇 줄**을 다시 볼 것인가 (Phase 6-BR). 한 줄은 "합법 행동이
+    남은 채 멈춘 후보 하나를 복원해 계속 펼치기" 다.
+
+    🔴 **0 이면 줄 수로 묶지 않는다** — 떼어 둔 노드 몫
+    (:attr:`max_revisit_nodes`) 이 진짜 상한이기 때문이다. 실측에서 한 줄이
+    쓴 노드는 9~18개였고, 갈림 하나에서 버려진 가지는 **일곱**이었다. 줄 수를
+    작게 묶으면 그중 앞 몇 개만 보고 끝난다.
     """
     max_candidates_per_baseline: int = 0
     """
@@ -3305,10 +3310,13 @@ class BoundedSearch:
         🔴 **카드와 무관한 기준이다.** 카드명 · 카드 ID · 소재 조합 · 걸음
         번호를 보지 않는다. 보는 것은 둘뿐이다 —
 
-        1. **후속 행동이 적은 후보 먼저.** 같은 기준점에서 갈린 가지 가운데
-           **가장 얕게 끝난** 것이 가장 덜 펼쳐진 것이다 — 실측에서 여덟
-           가지 중 일곱이 깊이 8 에서 멈췄고, 찾으려던 전개가 그 안에 있었다
-           (보고서 §74.2).
+        1. **후속 행동이 많은 후보 먼저.** 🔴 **적은 것 먼저로 해 보았고
+           되돌렸다** — 실측에서 그 순서는 후속 **1걸음**짜리(기준점 바로
+           뒤)를 골랐고, 거기서 이어 펼친 것은 첫 탐색이 이미 지나간 영역
+           이었다 (줄 2 · 노드 18 · 새 후보 14, 그러나 찾던 전개는 0건).
+           표적은 **형제들이 깊이 내려가는 동안 버려진** 후보다 — 실측에서
+           여덟 가지 중 일곱이 깊이 8(후속 6걸음)에서 멈췄고, 찾으려던
+           전개가 그 안에 있었다 (보고서 §74.2). 그 자리는 **깊은 쪽**이다.
         2. 동률이면 :func:`representative_order` — 결정론을 위해서다.
 
         🔴 **기준점 기록(``first_arrival``)은 되밟지 않는다** — 그 자리에는
@@ -3323,7 +3331,7 @@ class BoundedSearch:
             if meta.stop is not ContinuationStop.OPEN:
                 continue
             rows.append((
-                meta.followup_actions or 0,
+                -(meta.followup_actions or 0),
                 representative_order(path),
                 slot,
             ))
@@ -3370,10 +3378,11 @@ class BoundedSearch:
                 " 썼습니다. 🔴 떼어 둔 몫이 0 이었다는 뜻입니다.",
             )
             return
-        lines = max(1, self.budget.max_revisit_lines)
+        #: 🔴 0 이면 줄 수로 묶지 않는다 — 노드 몫이 상한이다.
+        lines = self.budget.max_revisit_lines or 0
         mark = 0
         for _slot, path, meta in self._revisit_order(ledger):
-            if ledger.revisit_lines >= lines:
+            if lines and ledger.revisit_lines >= lines:
                 break
             if ledger.nodes >= self.budget.max_nodes:
                 ledger.note(

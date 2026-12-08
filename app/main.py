@@ -1022,7 +1022,9 @@ AUTONOMOUS_DEFAULT_NODES: int = 400
 #: 주려면 100 노드가 필요하다.
 AUTONOMOUS_DEFAULT_REVISIT_NODES: int = 100
 #: 되밟기에서 다시 볼 **줄** 수 (Phase 6-BR).
-AUTONOMOUS_DEFAULT_REVISIT_LINES: int = 2
+#: 🔴 0 이면 줄 수로 묶지 않는다 — 떼어 둔 노드 몫이 상한이다 (실측: 한 줄이
+#: 9~18 노드를 썼고, 갈림 하나에서 버려진 가지는 일곱이었다).
+AUTONOMOUS_DEFAULT_REVISIT_LINES: int = 0
 AUTONOMOUS_DEFAULT_SECONDS: float = 240.0
 AUTONOMOUS_DEFAULT_CHOICE_BRANCHES: int = 4
 AUTONOMOUS_DEFAULT_BASELINES: int = 3
