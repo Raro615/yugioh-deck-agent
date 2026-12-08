@@ -304,12 +304,14 @@ class SearchBudget:
 
     0 이면 끄기 — 그때 동작은 6-BQ 와 한 글자도 다르지 않다.
 
-    🔴 **추가 몫이다.** 처음에는 :attr:`max_nodes` 에서 떼어 쓰게 했는데,
-    그러면 첫 탐색이 그만큼 줄어 **기존 성질이 깨진다** — 실측으로
-    ``tests/test_open_search.py::test_l03`` 이 실패했다. 그래서 되밟기는 첫
-    탐색이 끝난 뒤 **이만큼을 더** 쓰고, 사용자가 ``/combo`` 를 한 번
-    눌렀을 때 쓰는 노드의 합계는 ``max_nodes + max_revisit_nodes`` 다 —
-    :attr:`MultiSearchOutcome.nodes_expanded` 가 그 합계를 적는다.
+    🔴 **합계 안에서 떼어 두는 몫이다.** :attr:`max_nodes` 가 두 단계의
+    **합계**이고, 첫 탐색에는 이만큼을 뺀 천장을 준다. 그래서
+    :attr:`MultiSearchOutcome.nodes_expanded` (합계) 는 ``max_nodes`` 를
+    넘지 않는다. 🔴 **추가로 더 쓰게 해 보았고 되돌렸다** — 그때
+    ``tests/test_galatea_effect_extension.py::test_g01`` 이 실패했다.
+    🔴 그리고 **합계를 올리지 않고** 떼어 쓰면 첫 탐색이 줄어
+    ``tests/test_open_search.py::test_l03`` 이 실패한다. 그래서 기본값은
+    **합계를 올리고 그 안에서 예약**한다 (노드 400 → 500).
 
     🔴 **왜 필요한가 — 실측이다** (보고서 §74.2). 기준 입력에서 기준점 뒤의
     갈림은 한 자리였고 거기서 여덟 가지가 나왔는데, 깊이 우선 고리는 **첫
@@ -322,8 +324,12 @@ class SearchBudget:
     """
     **되밟기에 떼어 두는 보관 자리** 수 (Phase 6-BR §2).
 
-    0 이면 더 주지 않는다. 🔴 **추가 몫이다** (노드와 같은 이유) —
-    :attr:`max_candidates` 에서 떼어 쓰면 첫 탐색이 그만큼 줄어든다.
+    0 이면 더 주지 않는다. 🔴 **추가 몫이다 — 노드와 태도가 다르다.**
+    :attr:`max_candidates` 에서 떼어 쓰게 해 보았고 되돌렸다: 보관 상한을
+    손으로 적어 둔 ``tests/test_open_search.py::test_l03`` (보관 64) 에서 첫
+    탐색의 풀이 64 → 40 으로 줄어 기준점 하나가 통째로 먹었다. 노드는
+    ``nodes_expanded <= max_nodes`` 를 요구하는 감사가 있어 합계 안에서
+    예약하지만, 보관 자리에는 그런 감사가 없다 (상한은 ``CANDIDATE_CAP``).
 
     🔴 **왜 필요한가 — 실측이다.** 노드만 떼어 두었더니 되밟기가 떼어 둔
     100 노드 중 **17** 만 쓰고 끝났다. 첫 탐색이 전체 보관 풀(96 수순)을
@@ -2855,11 +2861,23 @@ class BoundedSearch:
         self._probe_chooser(duel, ledger)
 
         root = _Node(Simulator(duel), (), 0)
-        #: 🔴 **첫 탐색은 예산 그대로 돈다** (Phase 6-BR). 되밟기 몫을
-        #: 떼어 써 보았고 되돌렸다 — 실측으로 ``test_l03`` 이 실패했다
-        #: (첫 탐색이 400 → 300 노드로 줄자 기준점 둘 이상이 후속을 받지
-        #: 못했다). 되밟기는 **추가 몫**을 쓰고 보고가 합산해 적는다.
-        self._node_ceiling = 0
+        #: 🔴 **합계 안에서 되밟기 몫을 예약한다** (Phase 6-BR). 예산을
+        #: **추가로** 더 쓰게 해 보았고 되돌렸다 — ``nodes_expanded`` 가
+        #: ``max_nodes`` 를 넘어
+        #: ``tests/test_galatea_effect_extension.py::test_g01`` 이 실패했다.
+        #: 그래서 ``max_nodes`` · ``max_candidates`` 자체를 **합계**로 두고
+        #: (기본값 400 → 500 · 96 → 120) 첫 탐색에는 예약분을 뺀 천장을
+        #: 준다 — 🔴 첫 탐색의 실효 예산은 이전과 **같다** (400 · 96),
+        #: 그래서 ``test_l03`` 도 그대로 지나간다.
+        self._node_ceiling = (
+            max(1, self.budget.max_nodes - self.budget.max_revisit_nodes)
+            if self.budget.max_revisit_nodes else 0
+        )
+        #: 🔴 **보관 자리는 떼지 않는다 — 더 준다.** 떼어 쓰게 해 보았고
+        #: 되돌렸다: 상한을 손으로 적어 둔
+        #: ``tests/test_open_search.py::test_l03`` (보관 64) 에서 첫 탐색의
+        #: 풀이 64 → 40 으로 줄어 기준점 하나가 통째로 먹었다. 노드와 달리
+        #: **합계를 보관 상한으로 묶는 감사는 없다**.
         self._candidate_ceiling = 0
         termination, _found = self._drive(root, ledger, started)
 
@@ -3329,6 +3347,60 @@ class BoundedSearch:
         return self._classify(termination, found, ledger), found
 
     # ------------------------------------------------------------------
+    def _rerun_prefix(self, duel: Duel, path: tuple, upto: int):
+        """
+        기록된 걸음의 **앞 ``upto`` 개만** 다시 실행해 그 자리의 판을
+        복원한다 (Phase 6-BR §2).
+
+        🔴 **:func:`rerun_steps` 와 목적이 다르다.** 저쪽은 "기록한 결과가
+        새 초기 상태에서 다시 나오는가" 를 **판정**하고 값만 돌려준다 (판을
+        들고 있지 않다). 이쪽은 그 뒤를 **더 탐색하려고** 살아 있는
+        :class:`Simulator` 를 돌려준다 — 판정이 아니라 **복원**이다.
+
+        🔴 **한 수 적용은 :meth:`_apply_once` 에 맡긴다.** 같은 일을 하는
+        코드를 두 벌로 두지 않고, 예외 경계도 그 자리 하나로 유지한다
+        (``tests/test_bounded_search_rerun_limits.py::test_b07`` 이 그
+        자리의 **이름까지** 고정한다 — 새 경계를 만들면 그 감사가 깨진다).
+
+        🔴 **뒤쪽 행동을 베끼지 않는다.** 복원한 자리에서 무엇을 할 수
+        있는지는 부르는 쪽이 **엔진에게 다시 묻는다** — 효과 순서가 달라지면
+        묘지 · 제외가 달라지고, 그때 쓸 수 있는 행동과 대상도 달라진다.
+
+        돌려주는 것은 ``(시뮬레이터, 이유)`` 이고, 복원하지 못하면
+        시뮬레이터가 ``None`` 이며 이유가 **어느 걸음에서 왜** 멈췄는지 적는다.
+        """
+        sim = Simulator(duel)
+        for recorded in path[:upto]:
+            current = sim.duel
+            if current.to_act != self.goal.seat:
+                return None, (f"{recorded.order}번째 걸음 앞에서 고를 사람이"
+                              f" P{current.to_act} 입니다 — 기록과 다릅니다.")
+            legal = current.legal_actions(current.to_act)
+            matches = [
+                action for action in legal.allowed
+                if action.canonical_state() == recorded.action_key
+            ]
+            if not matches:
+                return None, (f"{recorded.order}번째 행동이 지금 허용 후보에"
+                              f" 없습니다: {recorded.kind}")
+            attempt = self._apply_once(
+                sim, matches[0], tuple(ask.chosen for ask in recorded.choices)
+            )
+            if attempt.error:
+                return None, (f"{recorded.order}번째 행동에서 예외가"
+                              f" 났습니다: {attempt.error}")
+            if not attempt.accepted or attempt.duel is None:
+                return None, (f"{recorded.order}번째 행동이 거절되었습니다:"
+                              f" {attempt.reason}")
+            if any(ask.plan_missing for ask in attempt.asks):
+                return None, (f"{recorded.order}번째 걸음에서 기록된 선택이"
+                              " 그 자리의 허용 후보에 없었습니다.")
+            #: 🔴 ``_apply_once`` 는 ``Duel`` 을 들고 돌아온다 — 다음 걸음을
+            #: 밟으려면 다시 감싼다.
+            sim = Simulator(attempt.duel)
+        return sim, ""
+
+    # ------------------------------------------------------------------
     def _revisit_order(self, ledger: _Ledger) -> list:
         """
         **어느 후보를 먼저 되밟을 것인가** (Phase 6-BR §1).
@@ -3386,7 +3458,7 @@ class BoundedSearch:
         1. :meth:`_revisit_order` 로 경로를 고르고, 그 경로의 **뒤에서 앞으로**
            자리를 본다. 🔴 뒤쪽 자리가 복원 비용이 싸고, 첫 탐색이 거기서
            가장 적게 갈라 보았다 (상한이 그때쯤 차기 때문이다).
-        2. :func:`replay_prefix` 로 그 자리의 판을 **엔진으로 복원**한다.
+        2. :meth:`_rerun_prefix` 로 그 자리의 판을 **엔진으로 복원**한다.
         3. 복원한 자리를 노드로 만들어 **:meth:`_open` 에 그대로 넘긴다** —
            🔴 확장 코드가 첫 탐색과 **같다**. 그래서 이후 행동과 대상은 매
            걸음 엔진에서 다시 구해지고, 효과 순서가 달라져 생긴 묘지 · 제외
@@ -3405,9 +3477,10 @@ class BoundedSearch:
         reserve = self.budget.max_revisit_nodes
         if not reserve or not (self.budget.many and self.budget.continues):
             return
-        #: 🔴 **되밟기는 추가 몫을 쓴다** — 첫 탐색의 예산을 떼어 쓰면
-        #: 기존 성질이 깨진다 (:meth:`_node_cap` 의 실측).
-        self._node_ceiling = self.budget.max_nodes + reserve
+        #: 🔴 **노드는 예약분을 풀어 전체 상한까지 쓴다** — 합계는
+        #: ``max_nodes`` 를 넘지 않는다. 🔴 **보관 자리는 이만큼 더 쓴다** —
+        #: 첫 탐색의 풀을 줄이면 ``test_l03`` 이 깨진다 (:meth:`run_many`).
+        self._node_ceiling = 0
         self._candidate_ceiling = (
             (self.budget.max_candidates or self.budget.max_results)
             + self.budget.max_revisit_candidates
@@ -3444,7 +3517,7 @@ class BoundedSearch:
                 return
             #: 🔴 **경로 전체를 복원한다.** 고른 것은 "합법 행동이 남아
             #: 있는데 멈춘 후보" 이므로, 갈라 볼 자리는 그 경로의 **끝**이다.
-            sim, why = replay_prefix(start, path, len(path), self.goal.seat)
+            sim, why = self._rerun_prefix(start, path, len(path))
             if sim is None:
                 ledger.note(
                     ledger.revisit_notes,
@@ -3542,8 +3615,9 @@ class BoundedSearch:
         """
         full = self.budget.max_candidates or self.budget.max_results
         if self._candidate_ceiling:
-            #: 🔴 **되밟기 단계에서는 전체 상한보다 크다** (6-BR §2) — 노드와
-            #: 같은 이유다 (:meth:`_node_cap`).
+            #: 🔴 **되밟기 단계에서는 전체 풀보다 크다** (6-BR §2) — 첫
+            #: 탐색의 풀을 줄이면 ``test_l03`` 이 깨진다. 노드와 다른 태도이고,
+            #: 이유는 그 검사가 보관 상한을 **손으로 적어 두기** 때문이다.
             return max(self.budget.max_results, self._candidate_ceiling)
         return full
 
@@ -3552,14 +3626,12 @@ class BoundedSearch:
         이 단계의 노드 천장 (Phase 6-BR) — 0 이면
         :attr:`SearchBudget.max_nodes` 그대로다.
 
-        🔴 **되밟기 단계에서는 이 값이 ``max_nodes`` 보다 크다.** 처음에는
-        ``max_nodes`` 에서 되밟기 몫을 **떼어** 첫 탐색의 천장을 낮췄는데,
-        그러면 첫 탐색이 그만큼 줄어 **기존 성질이 깨진다** — 실측으로
-        ``tests/test_open_search.py::test_l03`` 이 실패했다 (그 검사의
-        설정에서 첫 탐색이 400 → 300 노드로 줄자 기준점 둘 이상이 후속을
-        받지 못했다). 그래서 되밟기는 **추가 몫**을 쓰고, 보고가 두 단계의
-        비용을 **합산해** 적는다 (:attr:`MultiSearchOutcome.nodes_expanded`
-        가 합계다).
+        🔴 **첫 탐색에는 되밟기 몫을 뺀 천장을 준다.** 합계
+        (``max_nodes``)는 넘지 않는다 — :attr:`MultiSearchOutcome.
+        nodes_expanded` 가 두 단계의 합계이고 그 값이 ``max_nodes`` 이하다
+        (``tests/test_galatea_effect_extension.py::test_g01`` 이 그것을
+        요구한다). 🔴 **예산을 추가로 더 쓰게 해 보았고 되돌렸다** — 그때
+        그 검사가 실패했다.
         """
         return self._node_ceiling or self.budget.max_nodes
 
@@ -4730,77 +4802,6 @@ def rerun_path(
     )
 
 
-def replay_prefix(
-    duel: Duel,
-    path: "tuple[PathStep, ...]",
-    upto: int,
-    seat: int,
-) -> "tuple[Simulator | None, str]":
-    """
-    기록된 걸음의 **앞 ``upto`` 개만** 되밟아 그 자리의 판을 복원한다
-    (Phase 6-BR §2).
-
-    🔴 **:func:`rerun_steps` 와 목적이 다르다.** 저쪽은 "기록한 결과가 새
-    초기 상태에서 다시 나오는가" 를 **판정**하고 값만 돌려준다 (판을 들고
-    있지 않다). 이쪽은 그 뒤를 **더 탐색하려고** 살아 있는
-    :class:`Simulator` 를 돌려준다 — 판정이 아니라 **복원**이다.
-
-    🔴 **뒤쪽 행동을 복사하지 않는다.** 복원한 자리에서 무엇을 할 수 있는지는
-    부르는 쪽이 **엔진에게 다시 묻는다** (``legal_actions``). 효과 순서가
-    달라지면 묘지 · 제외가 달라지고, 그때 쓸 수 있는 행동과 대상도 달라지기
-    때문이다.
-
-    🔴 **원본을 밟지 않는다** — :meth:`Simulator.fork` 가 걸음마다 사본을
-    만들고, 돌려주는 것도 사본 위의 시뮬레이터다.
-
-    돌려주는 것은 ``(시뮬레이터, 이유)`` 이고, 복원하지 못하면 시뮬레이터가
-    ``None`` 이며 이유가 **어느 걸음에서 왜** 멈췄는지 적는다.
-    """
-    if not isinstance(duel, Duel):
-        raise BoundedSearchError(f"Duel 이 필요합니다: {type(duel).__name__}")
-    if isinstance(upto, bool) or not isinstance(upto, int) or upto < 0 \
-            or upto > len(path):
-        raise BoundedSearchError(
-            f"되밟을 걸음 수는 0 이상 {len(path)} 이하의 정수입니다: {upto!r}"
-        )
-    sim = Simulator(duel)
-    for recorded in path[:upto]:
-        current = sim.duel
-        if current.to_act != seat:
-            return None, (f"{recorded.order}번째 걸음 앞에서 고를 사람이 "
-                          f"P{current.to_act} 입니다 — 기록과 다릅니다.")
-        legal = current.legal_actions(current.to_act)
-        matches = [
-            action for action in legal.allowed
-            if action.canonical_state() == recorded.action_key
-        ]
-        if not matches:
-            return None, (f"{recorded.order}번째 행동이 지금 허용 후보에 "
-                          f"없습니다: {recorded.kind}")
-        scripted = ScriptedChoice(
-            tuple(ask.chosen for ask in recorded.choices),
-            FirstPermittedChoice(), name="revisit-prefix",
-        )
-        fork = sim.fork(selector=scripted)
-        try:
-            step = fork.apply(matches[0])
-        except Exception as error:  # noqa: BLE001 - 걸음 하나의 경계
-            return None, (f"{recorded.order}번째 행동에서 예외가 났습니다: "
-                          f"{type(error).__name__}: {error}")
-        if not step.accepted:
-            return None, (f"{recorded.order}번째 행동이 거절되었습니다: "
-                          f"{step.reason}")
-        _settle(fork, seat)
-        if scripted.plan_was_missed:
-            return None, (f"{recorded.order}번째 걸음에서 기록된 선택이 그 "
-                          "자리의 허용 후보에 없었습니다.")
-        #: 🔴 ``Simulator.fork`` 는 **``Duel``** 을 돌려준다 — 다음 걸음을
-        #: 밟으려면 다시 감싸야 한다 (``rerun_steps`` 도 같은 자리에서
-        #: ``Simulator(fork)`` 로 감싼다).
-        sim = Simulator(fork)
-    return sim, ""
-
-
 def rerun_steps(
     duel: Duel,
     path: "tuple[PathStep, ...]",
@@ -5113,7 +5114,6 @@ __all__ = [
     "CHOICE_BRANCHING_UNAVAILABLE",
     "CONCEALED_CARD",
     "outcome_shape",
-    "replay_prefix",
     "CardSlot",
     "ContinuationStop",
     "choice_family",

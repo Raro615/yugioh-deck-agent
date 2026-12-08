@@ -960,6 +960,11 @@ AUTONOMOUS_DEFAULT_RESULTS: int = 3
 #: 보관을 다 채우고 (실측: 64 에서 69.7초에 ``max_candidates`` 로 종료 ·
 #: ② 0건), 롱기르수 가지가 자리를 받지 못한다. 보관을 96 으로 올렸을 때
 #: 같은 입력에서 ② 가 6건이 되었다.
+#: 🔴 **되밟기 몫은 여기 들어 있지 않다** (Phase 6-BR) — 첫 탐색이 이 풀을
+#: 그대로 쓰고, 되밟기는 ``AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES`` 만큼 더
+#: 쓴다. 떼어 쓰게 해 보았고 되돌렸다: 보관 상한을 손으로 적어 둔
+#: ``tests/test_open_search.py::test_l03`` 에서 풀이 64 → 40 으로 줄어
+#: 기준점 하나가 통째로 먹었다.
 AUTONOMOUS_DEFAULT_CANDIDATES: int = 96
 
 #: **재생 검증 자리**를 후보 보관 상한에 맞춰 늘리는 비율 (Phase 6-BI §3).
@@ -1013,18 +1018,24 @@ AUTONOMOUS_VERIFY_PER_CANDIDATES: int = 4
 #: 서로를 지배하지 못하면 추천도 그만큼 늘고, 요약은 앞의 몇 개만 적고 나머지
 #: 번호를 나열한다 (``deck.report.BRIEF_CANDIDATE_LIMIT``).
 AUTONOMOUS_VERIFY_SLOTS_CAP: int = 16
-AUTONOMOUS_DEFAULT_NODES: int = 400
-#: 🔴 **되밟기가 추가로 쓰는 노드 몫** (Phase 6-BR). 첫 탐색이 끝난 뒤
-#: 이미 찾은 경로의 다른 합법 행동을 이어 탐색하는 데 쓴다 — 🔴 떼어 쓰게
-#: 해 보았고 되돌렸다: 첫 탐색이 400 → 300 으로 줄자
-#: ``tests/test_open_search.py::test_l03`` 이 실패했다. 그래서 합계는
-#: 400 + 100 이고, 보고가 합산해 적는다.
+#: 🔴 **되밟기 몫을 포함한 합계다** (Phase 6-BR). 첫 탐색에는 여기서
+#: ``AUTONOMOUS_DEFAULT_REVISIT_NODES`` 를 뺀 천장을 주므로 첫 탐색의 실효
+#: 예산은 6-BR 전과 **같은 400** 이다. 🔴 합계를 올리지 않고 떼어 쓰면 첫
+#: 탐색이 줄어 ``tests/test_open_search.py::test_l03`` 이 실패하고, 합계를
+#: 넘겨 더 쓰면 ``tests/test_galatea_effect_extension.py::test_g01`` 이
+#: 실패한다 (``nodes_expanded <= max_nodes``). 둘 다 실측으로 확인했다.
+AUTONOMOUS_DEFAULT_NODES: int = 500
+#: 🔴 **되밟기 몫으로 합계 안에 예약해 두는 노드 수** (Phase 6-BR). 첫
+#: 탐색이 끝난 뒤 이미 찾은 경로의 다른 합법 행동을 이어 탐색하는 데 쓴다.
+#: 🔴 **합계를 올리지 않고 400 에서 떼어 쓰게 해 보았고 되돌렸다**: 첫
+#: 탐색이 400 → 300 으로 줄자 ``tests/test_open_search.py::test_l03`` 이
+#: 실패했다. 그래서 :data:`AUTONOMOUS_DEFAULT_NODES` 를 500 으로 올려 그
+#: 안에 100 을 예약하고, 보고는 두 탐색의 비용을 합산해 적는다.
 AUTONOMOUS_DEFAULT_REVISIT_NODES: int = 100
 #: 🔴 **되밟기가 추가로 쓰는 보관 자리** (Phase 6-BR §2). 근거는 실측:
 #: 노드만 더 주었을 때 되밟기가 100 노드 중 17 만 쓰고 전체 보관 상한에
 #: 걸렸다 (줄 6 · 새 후보 7). 한 줄이 새로 보관한 자리는 1~3개였다.
 AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES: int = 24
-#: 되밟기에서 다시 볼 **줄** 수 (Phase 6-BR).
 #: 되밟기에서 다시 볼 **줄** 수 (Phase 6-BR). 🔴 값의 근거는 **시간**이다 —
 #: 되밟기 한 줄은 노드를 3~5개밖에 쓰지 않지만 **접두를 다시 밟는 비용**
 #: (10여 걸음의 엔진 실행)이 따로 든다. 실측: 줄을 풀어 두면 9줄에 32 노드를
