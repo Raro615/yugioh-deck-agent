@@ -1014,24 +1014,22 @@ AUTONOMOUS_VERIFY_PER_CANDIDATES: int = 4
 #: 번호를 나열한다 (``deck.report.BRIEF_CANDIDATE_LIMIT``).
 AUTONOMOUS_VERIFY_SLOTS_CAP: int = 16
 AUTONOMOUS_DEFAULT_NODES: int = 400
-#: 🔴 **되밟기에 떼어 두는 노드 몫** (Phase 6-BR). ``AUTONOMOUS_DEFAULT_NODES``
-#: 에서 이만큼을 빼서 첫 탐색의 천장으로 쓰고, 첫 탐색이 끝난 뒤 그 몫으로
-#: 이미 찾은 경로의 다른 합법 행동을 이어 탐색한다 — 🔴 **합계는 그대로
-#: 400 이다.** 값의 근거는 실측이다: 한 가지가 깊이 12 까지 내려가는 동안
-#: 수순 57건을 썼고 (보고서 §74.4), 그만큼 내려갈 줄 **둘**을 되밟기에
-#: 주려면 100 노드가 필요하다.
+#: 🔴 **되밟기가 추가로 쓰는 노드 몫** (Phase 6-BR). 첫 탐색이 끝난 뒤
+#: 이미 찾은 경로의 다른 합법 행동을 이어 탐색하는 데 쓴다 — 🔴 떼어 쓰게
+#: 해 보았고 되돌렸다: 첫 탐색이 400 → 300 으로 줄자
+#: ``tests/test_open_search.py::test_l03`` 이 실패했다. 그래서 합계는
+#: 400 + 100 이고, 보고가 합산해 적는다.
 AUTONOMOUS_DEFAULT_REVISIT_NODES: int = 100
-#: 🔴 **되밟기에 떼어 두는 보관 자리** (Phase 6-BR §2).
-#: ``AUTONOMOUS_DEFAULT_CANDIDATES`` 에서 이만큼을 빼서 첫 탐색의 천장으로
-#: 쓴다 — 🔴 합계는 그대로다. 근거는 실측: 노드만 떼었을 때 되밟기가 100
-#: 노드 중 17 만 쓰고 전체 보관 상한에 걸렸다 (줄 6 · 새 후보 7). 되밟기 한
-#: 줄이 새로 보관한 자리는 1~3개였고 표적이 되는 자리가 여럿이므로, 풀의
-#: 4분의 1을 떼어 둔다.
+#: 🔴 **되밟기가 추가로 쓰는 보관 자리** (Phase 6-BR §2). 근거는 실측:
+#: 노드만 더 주었을 때 되밟기가 100 노드 중 17 만 쓰고 전체 보관 상한에
+#: 걸렸다 (줄 6 · 새 후보 7). 한 줄이 새로 보관한 자리는 1~3개였다.
 AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES: int = 24
 #: 되밟기에서 다시 볼 **줄** 수 (Phase 6-BR).
-#: 🔴 0 이면 줄 수로 묶지 않는다 — 떼어 둔 노드 몫이 상한이다 (실측: 한 줄이
-#: 9~18 노드를 썼고, 갈림 하나에서 버려진 가지는 일곱이었다).
-AUTONOMOUS_DEFAULT_REVISIT_LINES: int = 0
+#: 되밟기에서 다시 볼 **줄** 수 (Phase 6-BR). 🔴 값의 근거는 **시간**이다 —
+#: 되밟기 한 줄은 노드를 3~5개밖에 쓰지 않지만 **접두를 다시 밟는 비용**
+#: (10여 걸음의 엔진 실행)이 따로 든다. 실측: 줄을 풀어 두면 9줄에 32 노드를
+#: 쓰고 전체 시간이 114.8초 → 175.9초가 되었고, 4줄로 묶으면 154.4초였다.
+AUTONOMOUS_DEFAULT_REVISIT_LINES: int = 4
 AUTONOMOUS_DEFAULT_SECONDS: float = 240.0
 AUTONOMOUS_DEFAULT_CHOICE_BRANCHES: int = 4
 AUTONOMOUS_DEFAULT_BASELINES: int = 3

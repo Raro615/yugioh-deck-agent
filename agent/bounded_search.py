@@ -304,10 +304,12 @@ class SearchBudget:
 
     0 이면 끄기 — 그때 동작은 6-BQ 와 한 글자도 다르지 않다.
 
-    🔴 **예산을 늘리는 칸이 아니다.** :attr:`max_nodes` 에서 이만큼을 **미리
-    떼어** 첫 탐색의 천장을 낮추고, 첫 탐색이 끝난 뒤 그 몫으로 되밟기를
-    한다. 그래서 사용자가 ``/combo`` 를 한 번 눌렀을 때 쓰는 노드 수의
-    **합계는 그대로** :attr:`max_nodes` 다.
+    🔴 **추가 몫이다.** 처음에는 :attr:`max_nodes` 에서 떼어 쓰게 했는데,
+    그러면 첫 탐색이 그만큼 줄어 **기존 성질이 깨진다** — 실측으로
+    ``tests/test_open_search.py::test_l03`` 이 실패했다. 그래서 되밟기는 첫
+    탐색이 끝난 뒤 **이만큼을 더** 쓰고, 사용자가 ``/combo`` 를 한 번
+    눌렀을 때 쓰는 노드의 합계는 ``max_nodes + max_revisit_nodes`` 다 —
+    :attr:`MultiSearchOutcome.nodes_expanded` 가 그 합계를 적는다.
 
     🔴 **왜 필요한가 — 실측이다** (보고서 §74.2). 기준 입력에서 기준점 뒤의
     갈림은 한 자리였고 거기서 여덟 가지가 나왔는데, 깊이 우선 고리는 **첫
@@ -320,8 +322,8 @@ class SearchBudget:
     """
     **되밟기에 떼어 두는 보관 자리** 수 (Phase 6-BR §2).
 
-    0 이면 떼지 않는다. 🔴 **예산을 늘리는 칸이 아니다** —
-    :attr:`max_candidates` 에서 이만큼을 빼서 첫 탐색의 천장으로 쓴다.
+    0 이면 더 주지 않는다. 🔴 **추가 몫이다** (노드와 같은 이유) —
+    :attr:`max_candidates` 에서 떼어 쓰면 첫 탐색이 그만큼 줄어든다.
 
     🔴 **왜 필요한가 — 실측이다.** 노드만 떼어 두었더니 되밟기가 떼어 둔
     100 노드 중 **17** 만 쓰고 끝났다. 첫 탐색이 전체 보관 풀(96 수순)을
@@ -2853,19 +2855,12 @@ class BoundedSearch:
         self._probe_chooser(duel, ledger)
 
         root = _Node(Simulator(duel), (), 0)
-        #: 🔴 **첫 탐색의 천장에서 되밟기 몫을 미리 뺀다** (Phase 6-BR).
-        #: 그래서 두 단계의 노드 합계가 ``max_nodes`` 를 넘지 않는다.
-        self._node_ceiling = (
-            max(1, self.budget.max_nodes - self.budget.max_revisit_nodes)
-            if self.budget.max_revisit_nodes else 0
-        )
-        #: 🔴 **보관 자리도 같은 방식으로 떼어 둔다** (6-BR §2) — 노드만
-        #: 떼면 되밟기가 전체 보관 상한에 먼저 걸린다 (실측: 100 노드 중 17).
-        self._candidate_ceiling = (
-            max(1, (self.budget.max_candidates or self.budget.max_results)
-                - self.budget.max_revisit_candidates)
-            if self.budget.max_revisit_candidates else 0
-        )
+        #: 🔴 **첫 탐색은 예산 그대로 돈다** (Phase 6-BR). 되밟기 몫을
+        #: 떼어 써 보았고 되돌렸다 — 실측으로 ``test_l03`` 이 실패했다
+        #: (첫 탐색이 400 → 300 노드로 줄자 기준점 둘 이상이 후속을 받지
+        #: 못했다). 되밟기는 **추가 몫**을 쓰고 보고가 합산해 적는다.
+        self._node_ceiling = 0
+        self._candidate_ceiling = 0
         termination, _found = self._drive(root, ledger, started)
 
         #: 🔴 **진짜 판이 그대로인지 확인한다** (:meth:`_assert_untouched`).
@@ -3410,15 +3405,18 @@ class BoundedSearch:
         reserve = self.budget.max_revisit_nodes
         if not reserve or not (self.budget.many and self.budget.continues):
             return
-        #: 🔴 **천장을 전체 상한으로 되돌린다** — 첫 탐색이 낮춰 둔 천장
-        #: 아래에서는 되밟기가 노드도 보관 자리도 쓸 수 없다.
-        self._node_ceiling = 0
-        self._candidate_ceiling = 0
-        if ledger.nodes >= self.budget.max_nodes:
+        #: 🔴 **되밟기는 추가 몫을 쓴다** — 첫 탐색의 예산을 떼어 쓰면
+        #: 기존 성질이 깨진다 (:meth:`_node_cap` 의 실측).
+        self._node_ceiling = self.budget.max_nodes + reserve
+        self._candidate_ceiling = (
+            (self.budget.max_candidates or self.budget.max_results)
+            + self.budget.max_revisit_candidates
+        )
+        if ledger.nodes >= self._node_cap():
             ledger.note(
                 ledger.revisit_notes,
-                "되밟기를 돌리지 못했습니다 — 첫 탐색이 노드 상한을 모두"
-                " 썼습니다. 🔴 떼어 둔 몫이 0 이었다는 뜻입니다.",
+                "되밟기를 돌리지 못했습니다 — 되밟기 몫까지 노드를 모두"
+                " 썼습니다.",
             )
             return
         #: 🔴 0 이면 줄 수로 묶지 않는다 — 노드 몫이 상한이다.
@@ -3427,9 +3425,9 @@ class BoundedSearch:
         for _slot, path, meta in self._revisit_order(ledger):
             if lines and ledger.revisit_lines >= lines:
                 break
-            if ledger.nodes >= self.budget.max_nodes:
+            if ledger.nodes >= self._node_cap():
                 ledger.note(
-                    ledger.budget_hit, f"max_nodes={self.budget.max_nodes}",
+                    ledger.budget_hit, f"max_nodes={self._node_cap()}",
                 )
                 return
             if time.monotonic() - started >= self.budget.max_seconds:
@@ -3489,10 +3487,10 @@ class BoundedSearch:
             #: 쌓고, 여기서는 그 스택을 깊이 우선으로 비운다.
             stack = [node]
             while stack:
-                if ledger.nodes >= self.budget.max_nodes:
+                if ledger.nodes >= self._node_cap():
                     ledger.note(
                         ledger.budget_hit,
-                        f"max_nodes={self.budget.max_nodes}",
+                        f"max_nodes={self._node_cap()}",
                     )
                     break
                 if time.monotonic() - started >= self.budget.max_seconds:
@@ -3544,15 +3542,26 @@ class BoundedSearch:
         """
         full = self.budget.max_candidates or self.budget.max_results
         if self._candidate_ceiling:
-            #: 🔴 **되밟기 몫을 떼어 둔 동안은 낮춘 천장을 쓴다** (6-BR §2).
-            return max(self.budget.max_results, min(self._candidate_ceiling, full))
+            #: 🔴 **되밟기 단계에서는 전체 상한보다 크다** (6-BR §2) — 노드와
+            #: 같은 이유다 (:meth:`_node_cap`).
+            return max(self.budget.max_results, self._candidate_ceiling)
         return full
 
     def _node_cap(self) -> int:
-        """이 단계의 노드 천장 (Phase 6-BR) — 0 이면 예산의 상한 그대로다."""
-        if self._node_ceiling:
-            return min(self._node_ceiling, self.budget.max_nodes)
-        return self.budget.max_nodes
+        """
+        이 단계의 노드 천장 (Phase 6-BR) — 0 이면
+        :attr:`SearchBudget.max_nodes` 그대로다.
+
+        🔴 **되밟기 단계에서는 이 값이 ``max_nodes`` 보다 크다.** 처음에는
+        ``max_nodes`` 에서 되밟기 몫을 **떼어** 첫 탐색의 천장을 낮췄는데,
+        그러면 첫 탐색이 그만큼 줄어 **기존 성질이 깨진다** — 실측으로
+        ``tests/test_open_search.py::test_l03`` 이 실패했다 (그 검사의
+        설정에서 첫 탐색이 400 → 300 노드로 줄자 기준점 둘 이상이 후속을
+        받지 못했다). 그래서 되밟기는 **추가 몫**을 쓰고, 보고가 두 단계의
+        비용을 **합산해** 적는다 (:attr:`MultiSearchOutcome.nodes_expanded`
+        가 합계다).
+        """
+        return self._node_ceiling or self.budget.max_nodes
 
     def _results_full(self, ledger: _Ledger) -> bool:
         """
