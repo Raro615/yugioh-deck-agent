@@ -4737,7 +4737,10 @@ def replay_prefix(
         if scripted.plan_was_missed:
             return None, (f"{recorded.order}번째 걸음에서 기록된 선택이 그 "
                           "자리의 허용 후보에 없었습니다.")
-        sim = fork
+        #: 🔴 ``Simulator.fork`` 는 **``Duel``** 을 돌려준다 — 다음 걸음을
+        #: 밟으려면 다시 감싸야 한다 (``rerun_steps`` 도 같은 자리에서
+        #: ``Simulator(fork)`` 로 감싼다).
+        sim = Simulator(fork)
     return sim, ""
 
 
