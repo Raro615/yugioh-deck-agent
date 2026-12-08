@@ -2553,6 +2553,16 @@ class _Ledger:
     넘긴다" 를 지키고, 이 칸은 **한 기준점 안에서** 한 해결 선택이 몫을
     다 쓰지 못하게 한다. 둘 중 하나라도 차면 그 가지는 더 펼치지 않는다.
     """
+    slot_capped: set = field(default_factory=set)
+    """
+    **상한에 걸려 보관만 되고 펼쳐지지 않은** 자리들 (Phase 6-BR §2).
+
+    🔴 **되밟기가 찾는 바로 그 자리다.** 여기 담긴 후보는 "그 자리에서
+    합법 행동이 있었는데 기준점 · 가지 몫이 차서 자식을 쌓지 못한" 것이다 —
+    보고서 §74.2 의 "여덟 가지 중 일곱이 깊이 8 에서 멈췄다" 가 이 집합이다.
+    🔴 깊이로는 이 자리를 집을 수 없다 (실측: 얕은 쪽부터 고르면 후속
+    1걸음, 깊은 쪽부터 고르면 후속 9걸음이 잡혔고 둘 다 표적이 아니었다).
+    """
     revisit_notes: list = field(default_factory=list)
     """
     되밟기에서 **무엇을 다시 보았고 어디서 멈췄는가** (Phase 6-BR).
@@ -3310,14 +3320,17 @@ class BoundedSearch:
         🔴 **카드와 무관한 기준이다.** 카드명 · 카드 ID · 소재 조합 · 걸음
         번호를 보지 않는다. 보는 것은 둘뿐이다 —
 
-        1. **후속 행동이 많은 후보 먼저.** 🔴 **적은 것 먼저로 해 보았고
-           되돌렸다** — 실측에서 그 순서는 후속 **1걸음**짜리(기준점 바로
-           뒤)를 골랐고, 거기서 이어 펼친 것은 첫 탐색이 이미 지나간 영역
-           이었다 (줄 2 · 노드 18 · 새 후보 14, 그러나 찾던 전개는 0건).
-           표적은 **형제들이 깊이 내려가는 동안 버려진** 후보다 — 실측에서
-           여덟 가지 중 일곱이 깊이 8(후속 6걸음)에서 멈췄고, 찾으려던
-           전개가 그 안에 있었다 (보고서 §74.2). 그 자리는 **깊은 쪽**이다.
-        2. 동률이면 :func:`representative_order` — 결정론을 위해서다.
+        1. **상한에 걸려 보관만 된 자리 먼저**
+           (:attr:`_Ledger.slot_capped`). 🔴 **깊이로는 이 자리를 집을 수
+           없다** — 실측으로 얕은 쪽부터 고르면 후속 **1걸음**(기준점 바로
+           뒤, 첫 탐색이 이미 지나간 영역)이 잡히고, 깊은 쪽부터 고르면
+           후속 **9걸음**(상한 10 직전, 한 수만 남은 자리)이 잡힌다. 표적은
+           그 사이, **형제들이 깊이 내려가는 동안 버려진** 자리다 — 그리고
+           그 자리는 "합법 행동이 있었는데 기준점 · 가지 몫이 차서 자식을
+           쌓지 못한" 것이므로 **장부가 이미 표시해 두고 있다.**
+        2. 그다음은 후속 행동이 **많은** 후보 먼저 — 남은 걸음이 적어 소환과
+           효과 해결까지 닿기 쉽다.
+        3. 동률이면 :func:`representative_order` — 결정론을 위해서다.
 
         🔴 **기준점 기록(``first_arrival``)은 되밟지 않는다** — 그 자리에는
         아직 후속이 없고, 첫 탐색이 이미 그 자리에서 갈라 보았다.
@@ -3331,13 +3344,15 @@ class BoundedSearch:
             if meta.stop is not ContinuationStop.OPEN:
                 continue
             rows.append((
+                0 if slot in ledger.slot_capped else 1,
                 -(meta.followup_actions or 0),
                 representative_order(path),
                 slot,
             ))
-        rows.sort(key=lambda row: (row[0], row[1]))
+        rows.sort(key=lambda row: (row[0], row[1], row[2]))
         return [(slot, ledger.results[slot][0],
-                 ledger.result_meta.get(slot, FoundMeta())) for _a, _b, slot in rows]
+                 ledger.result_meta.get(slot, FoundMeta()))
+                for _a, _b, _c, slot in rows]
 
     def _revisit(self, ledger: _Ledger, start: Duel, started: float) -> None:
         """
@@ -4213,6 +4228,11 @@ class BoundedSearch:
             ledger.result_meta[slot] = meta
             ledger.results.append((tuple(path), summary, verdict.reason))
             self._charge(ledger, slot, path, summary, baseline, branch)
+            if replace_when_full:
+                #: 🔴 **상한에 걸려 보관만 된 자리다** (Phase 6-BR §2) —
+                #: 그 자리에서 합법 행동이 있었는데 자식을 쌓지 못했다.
+                #: 되밟기가 이 집합을 1순위로 다시 본다.
+                ledger.slot_capped.add(slot)
             return slot
         ledger.duplicate_results += 1
         ledger.result_dups[where] = ledger.result_dups.get(where, 0) + 1
@@ -4366,6 +4386,8 @@ class BoundedSearch:
         ledger.result_dups.pop(victim, None)
         ledger.slot_shape[victim] = shape
         ledger.slot_family[victim] = choice_family(path)
+        #: 🔴 교체로 들어온 후보도 **상한에 걸려 보관만 된** 자리다.
+        ledger.slot_capped.add(victim)
         ledger.replaced_results += 1
         self._recount(ledger)
         ledger.note(
