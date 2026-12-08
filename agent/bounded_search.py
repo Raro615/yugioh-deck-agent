@@ -1259,6 +1259,13 @@ class MultiSearchOutcome:
     """
     revisit_results: int = 0
     """되밟기가 **새로 보관한 후보** 수 (Phase 6-BR)."""
+    revisit_indexes: tuple[int, ...] = ()
+    """
+    되밟기가 새로 보관한 후보의 **사용자에게 보이는 번호** (Phase 6-BR).
+
+    🔴 **목록 끝이라고 짐작하지 않게 하는 칸이다** — 어느 후보가 이 단계에서
+    나왔는지 보고와 검증이 **그대로 읽을** 수 있다.
+    """
     revisit_notes: tuple[str, ...] = ()
     """
     되밟기가 **무엇을 다시 보았고 어디서 멈췄는가** (Phase 6-BR).
@@ -2596,6 +2603,15 @@ class _Ledger:
     """되밟기가 쓴 **노드 수** (Phase 6-BR). 🔴 첫 탐색과 합계가 상한이다."""
     revisit_results: int = 0
     """되밟기가 **새로 보관한 후보** 수 (Phase 6-BR)."""
+    revisit_slots: list = field(default_factory=list)
+    """
+    되밟기가 **새로 만든 자리 번호**들 (Phase 6-BR).
+
+    🔴 **왜 수만으로 모자라는가.** "되밟기가 5개를 보관했다" 는 말만으로는
+    사용자가 **어느 후보**를 보아야 하는지 알 수 없고, 보고가 "목록 끝의
+    다섯 개" 라고 짐작해 적게 된다. 이 칸은 그 짐작을 없앤다 — 사용자가
+    보는 번호는 ``자리 번호 + 1`` 이다.
+    """
     pending: dict = field(default_factory=dict)
     """
     기준점 번호별로 **지금 대기 중인 노드 수** (Phase 6-BQ 후속 §4).
@@ -3277,6 +3293,9 @@ class BoundedSearch:
             revisit_lines=ledger.revisit_lines,
             revisit_nodes=ledger.revisit_nodes,
             revisit_results=ledger.revisit_results,
+            #: 🔴 사용자가 보는 번호는 **자리 번호 + 1** 이다 (장부는 자리
+            #: 번호만 알고, 번호 부여는 탐색이 끝난 뒤에 일어난다).
+            revisit_indexes=tuple(slot + 1 for slot in ledger.revisit_slots),
             revisit_notes=tuple(ledger.revisit_notes),
         )
 
@@ -3579,6 +3598,11 @@ class BoundedSearch:
                 self._open(picked, ledger, stack, started)
             ledger.revisit_nodes += ledger.nodes - before_nodes
             ledger.revisit_results += len(ledger.results) - before_results
+            #: 🔴 **새로 생긴 자리만** 적는다 — 같은 판이 차지한 자리를
+            #: 맞바꾼 경우(6-BQ §3)는 새 후보가 아니다.
+            ledger.revisit_slots.extend(
+                range(before_results, len(ledger.results))
+            )
 
     @staticmethod
     def _classify(termination, found, ledger: _Ledger) -> Termination:
