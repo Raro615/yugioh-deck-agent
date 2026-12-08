@@ -3294,13 +3294,21 @@ class BoundedSearch:
     # ------------------------------------------------------------------
     def _revisit_order(self, ledger: _Ledger) -> list:
         """
-        **어느 경로를 먼저 되밟을 것인가** (Phase 6-BR §1).
+        **어느 후보를 먼저 되밟을 것인가** (Phase 6-BR §1).
+
+        🔴 **고르는 것은 "합법 행동이 남아 있는데 멈춘 후보" 다.**
+        :attr:`FoundMeta.stop` 이 :attr:`ContinuationStop.OPEN` 이면 그
+        자리에 **아직 할 수 있는 수가 있었는데** 멈춘 것이다 — 상한 · 깊이 ·
+        후속 상한에 걸려 멈춘 것(``ACTION_CAP`` · ``DEPTH_CAP`` ·
+        ``BUDGET``)이나 더 할 것이 없어 멈춘 것(``NO_LEGAL``)과 다르다.
 
         🔴 **카드와 무관한 기준이다.** 카드명 · 카드 ID · 소재 조합 · 걸음
         번호를 보지 않는다. 보는 것은 둘뿐이다 —
 
-        1. **후속 행동이 많은 경로 먼저.** 끝까지 내려간 경로일수록 그 길에
-           남겨 둔 갈림이 많고, 되밟을 자리도 거기에 있다.
+        1. **후속 행동이 적은 후보 먼저.** 같은 기준점에서 갈린 가지 가운데
+           **가장 얕게 끝난** 것이 가장 덜 펼쳐진 것이다 — 실측에서 여덟
+           가지 중 일곱이 깊이 8 에서 멈췄고, 찾으려던 전개가 그 안에 있었다
+           (보고서 §74.2).
         2. 동률이면 :func:`representative_order` — 결정론을 위해서다.
 
         🔴 **기준점 기록(``first_arrival``)은 되밟지 않는다** — 그 자리에는
@@ -3311,30 +3319,17 @@ class BoundedSearch:
             meta = ledger.result_meta.get(slot, FoundMeta())
             if meta.role is not ResultRole.CONTINUED:
                 continue
+            #: 🔴 **남은 수가 있었는데 멈춘 자리만** 본다.
+            if meta.stop is not ContinuationStop.OPEN:
+                continue
             rows.append((
-                -(meta.followup_actions or 0),
+                meta.followup_actions or 0,
                 representative_order(path),
                 slot,
             ))
         rows.sort(key=lambda row: (row[0], row[1]))
         return [(slot, ledger.results[slot][0],
                  ledger.result_meta.get(slot, FoundMeta())) for _a, _b, slot in rows]
-
-    def _taken_next(self, ledger: _Ledger) -> dict:
-        """
-        보관한 경로들이 **각 접두에서 실제로 한 행동**들 (Phase 6-BR §1).
-
-        되밟을 자리를 고를 때, 그 자리에서 **아직 가 보지 않은 행동**이
-        있는지 보는 데 쓴다. 🔴 "첫 탐색이 본 것 전부" 가 아니라 **살아남은
-        경로가 간 것**이다 — 그래서 되밟기가 이미 본 가지를 다시 열 수 있고,
-        그때는 중복 제거(:attr:`_Ledger.seen`)가 그것을 걸러 낸다.
-        """
-        taken: dict = {}
-        for path, _summary, _reason in ledger.results:
-            for index, step in enumerate(path):
-                prefix = tuple(one.action_key for one in path[:index])
-                taken.setdefault(prefix, set()).add(step.action_key)
-        return taken
 
     def _revisit(self, ledger: _Ledger, start: Duel, started: float) -> None:
         """
@@ -3376,101 +3371,91 @@ class BoundedSearch:
             )
             return
         lines = max(1, self.budget.max_revisit_lines)
-        taken = self._taken_next(ledger)
         mark = 0
         for _slot, path, meta in self._revisit_order(ledger):
             if ledger.revisit_lines >= lines:
                 break
-            floor = max(1, meta.reached_at or 1)
-            for index in range(len(path) - 1, floor - 1, -1):
-                if ledger.revisit_lines >= lines:
-                    break
+            if ledger.nodes >= self.budget.max_nodes:
+                ledger.note(
+                    ledger.budget_hit, f"max_nodes={self.budget.max_nodes}",
+                )
+                return
+            if time.monotonic() - started >= self.budget.max_seconds:
+                ledger.note(
+                    ledger.budget_hit,
+                    f"max_seconds={self.budget.max_seconds:g}",
+                )
+                return
+            if self._results_full(ledger):
+                ledger.note(
+                    ledger.revisit_notes,
+                    "되밟기를 멈췄습니다 — 전체 보관 상한이 찼습니다.",
+                )
+                return
+            #: 🔴 **경로 전체를 복원한다.** 고른 것은 "합법 행동이 남아
+            #: 있는데 멈춘 후보" 이므로, 갈라 볼 자리는 그 경로의 **끝**이다.
+            sim, why = replay_prefix(start, path, len(path), self.goal.seat)
+            if sim is None:
+                ledger.note(
+                    ledger.revisit_notes,
+                    f"되밟기가 {len(path)}걸음 경로를 복원하지 못했습니다:"
+                    f" {why}",
+                )
+                continue
+            here = sim.duel
+            if here.to_act != self.goal.seat:
+                continue
+            legal = here.legal_actions(here.to_act)
+            playable = [
+                action for action in legal.allowed
+                if action.kind is not PlayerActionKind.END_PHASE
+            ]
+            if not playable:
+                continue
+            #: 🔴 **뒤쪽 행동을 베끼지 않는다** — 이 자리의 노드를 만들어
+            #: :meth:`_open` 이 **엔진에게 다시 묻게** 한다. 이미 가 본
+            #: 가지는 중복 제거가 걸러 낸다.
+            mark -= 1
+            node = _Node(
+                sim, tuple(path), len(path), legal,
+                reached_at=meta.reached_at or 0,
+                followups=meta.followup_actions or 0, baseline=mark,
+                share=self.budget.max_candidates_per_baseline,
+            )
+            before_nodes = ledger.nodes
+            before_results = len(ledger.results)
+            ledger.revisit_lines += 1
+            ledger.note(
+                ledger.revisit_notes,
+                f"되밟기 {ledger.revisit_lines}: 후속 "
+                f"{meta.followup_actions or 0}걸음에서 **합법 행동이 남은 채**"
+                f" 멈춘 후보를 복원하고, 그 자리의 수 {len(playable)}개를 이어"
+                " 탐색했습니다 — 🔴 행동과 대상은 매 걸음 엔진에서 다시"
+                " 구했습니다.",
+            )
+            #: 🔴 **확장은 첫 탐색과 같은 고리다** — :meth:`_open` 이 자식을
+            #: 쌓고, 여기서는 그 스택을 깊이 우선으로 비운다.
+            stack = [node]
+            while stack:
                 if ledger.nodes >= self.budget.max_nodes:
                     ledger.note(
                         ledger.budget_hit,
                         f"max_nodes={self.budget.max_nodes}",
                     )
-                    return
+                    break
                 if time.monotonic() - started >= self.budget.max_seconds:
                     ledger.note(
                         ledger.budget_hit,
                         f"max_seconds={self.budget.max_seconds:g}",
                     )
-                    return
+                    break
                 if self._results_full(ledger):
-                    ledger.note(
-                        ledger.revisit_notes,
-                        "되밟기를 멈췄습니다 — 전체 보관 상한이 찼습니다.",
-                    )
-                    return
-                prefix = tuple(one.action_key for one in path[:index])
-                sim, why = replay_prefix(start, path, index, self.goal.seat)
-                if sim is None:
-                    ledger.note(
-                        ledger.revisit_notes,
-                        f"되밟기가 {index}걸음 접두를 복원하지 못했습니다:"
-                        f" {why}",
-                    )
-                    continue
-                here = sim.duel
-                if here.to_act != self.goal.seat:
-                    continue
-                legal = here.legal_actions(here.to_act)
-                done = taken.get(prefix, frozenset())
-                fresh = [
-                    action for action in legal.allowed
-                    if action.canonical_state() not in done
-                    and action.kind is not PlayerActionKind.END_PHASE
-                ]
-                if not fresh:
-                    continue
-                #: 🔴 **뒤쪽 행동을 베끼지 않는다** — 이 자리의 노드를 만들어
-                #: :meth:`_open` 이 **엔진에게 다시 묻게** 한다. 이미 가 본
-                #: 가지는 중복 제거가 걸러 낸다.
-                mark -= 1
-                followups = sum(
-                    1 for one in path[(meta.reached_at or 0):index]
-                    if one.kind not in FLOW_ACTION_KINDS
-                )
-                node = _Node(
-                    sim, tuple(path[:index]), index, legal,
-                    reached_at=meta.reached_at or 0,
-                    followups=followups, baseline=mark,
-                    share=self.budget.max_candidates_per_baseline,
-                )
-                before_nodes = ledger.nodes
-                before_results = len(ledger.results)
-                ledger.revisit_lines += 1
-                ledger.note(
-                    ledger.revisit_notes,
-                    f"되밟기 {ledger.revisit_lines}: {index}걸음 접두를"
-                    f" 복원하고 아직 가 보지 않은 합법 행동 {len(fresh)}개를"
-                    " 이어 탐색했습니다 — 🔴 행동과 대상은 매 걸음 엔진에서"
-                    " 다시 구했습니다.",
-                )
-                #: 🔴 **확장은 첫 탐색과 같은 고리다** — :meth:`_open` 이
-                #: 자식을 쌓고, 여기서는 그 스택을 깊이 우선으로 비운다.
-                stack = [node]
-                while stack:
-                    if ledger.nodes >= self.budget.max_nodes:
-                        ledger.note(
-                            ledger.budget_hit,
-                            f"max_nodes={self.budget.max_nodes}",
-                        )
-                        break
-                    if time.monotonic() - started >= self.budget.max_seconds:
-                        ledger.note(
-                            ledger.budget_hit,
-                            f"max_seconds={self.budget.max_seconds:g}",
-                        )
-                        break
-                    if self._results_full(ledger):
-                        break
-                    picked = stack.pop()
-                    ledger.deepest = max(ledger.deepest, picked.depth)
-                    self._open(picked, ledger, stack, started)
-                ledger.revisit_nodes += ledger.nodes - before_nodes
-                ledger.revisit_results += len(ledger.results) - before_results
+                    break
+                picked = stack.pop()
+                ledger.deepest = max(ledger.deepest, picked.depth)
+                self._open(picked, ledger, stack, started)
+            ledger.revisit_nodes += ledger.nodes - before_nodes
+            ledger.revisit_results += len(ledger.results) - before_results
 
     @staticmethod
     def _classify(termination, found, ledger: _Ledger) -> Termination:
