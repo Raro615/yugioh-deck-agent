@@ -1021,6 +1021,13 @@ AUTONOMOUS_DEFAULT_NODES: int = 400
 #: 수순 57건을 썼고 (보고서 §74.4), 그만큼 내려갈 줄 **둘**을 되밟기에
 #: 주려면 100 노드가 필요하다.
 AUTONOMOUS_DEFAULT_REVISIT_NODES: int = 100
+#: 🔴 **되밟기에 떼어 두는 보관 자리** (Phase 6-BR §2).
+#: ``AUTONOMOUS_DEFAULT_CANDIDATES`` 에서 이만큼을 빼서 첫 탐색의 천장으로
+#: 쓴다 — 🔴 합계는 그대로다. 근거는 실측: 노드만 떼었을 때 되밟기가 100
+#: 노드 중 17 만 쓰고 전체 보관 상한에 걸렸다 (줄 6 · 새 후보 7). 되밟기 한
+#: 줄이 새로 보관한 자리는 1~3개였고 표적이 되는 자리가 여럿이므로, 풀의
+#: 4분의 1을 떼어 둔다.
+AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES: int = 24
 #: 되밟기에서 다시 볼 **줄** 수 (Phase 6-BR).
 #: 🔴 0 이면 줄 수로 묶지 않는다 — 떼어 둔 노드 몫이 상한이다 (실측: 한 줄이
 #: 9~18 노드를 썼고, 갈림 하나에서 버려진 가지는 일곱이었다).
@@ -1511,6 +1518,7 @@ def autonomous_search_opening(
             max_depth=steps + 6,
             max_nodes=AUTONOMOUS_DEFAULT_NODES,
             max_revisit_nodes=AUTONOMOUS_DEFAULT_REVISIT_NODES,
+            max_revisit_candidates=AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES,
             max_revisit_lines=AUTONOMOUS_DEFAULT_REVISIT_LINES,
             max_seconds=AUTONOMOUS_DEFAULT_SECONDS,
             max_choice_branches=AUTONOMOUS_DEFAULT_CHOICE_BRANCHES,

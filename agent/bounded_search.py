@@ -316,6 +316,18 @@ class SearchBudget:
     돌려서는 해결되지 않았다 (§74.4 · §74.5) — 남은 길은 **끝까지 내려간
     경로를 되밟아 그 자리의 다른 행동을 이어 탐색하는** 것이다.
     """
+    max_revisit_candidates: int = 0
+    """
+    **되밟기에 떼어 두는 보관 자리** 수 (Phase 6-BR §2).
+
+    0 이면 떼지 않는다. 🔴 **예산을 늘리는 칸이 아니다** —
+    :attr:`max_candidates` 에서 이만큼을 빼서 첫 탐색의 천장으로 쓴다.
+
+    🔴 **왜 필요한가 — 실측이다.** 노드만 떼어 두었더니 되밟기가 떼어 둔
+    100 노드 중 **17** 만 쓰고 끝났다. 첫 탐색이 전체 보관 풀(96 수순)을
+    거의 다 채워 두어서, 되밟기가 몇 자리만 보관하고 ``max_candidates`` 에
+    걸렸다 (줄 6 · 새 후보 7).
+    """
     max_revisit_lines: int = 0
     """
     되밟기에서 **몇 줄**을 다시 볼 것인가 (Phase 6-BR). 한 줄은 "합법 행동이
@@ -2690,6 +2702,13 @@ class BoundedSearch:
 
     goal: FieldGoal
     budget: SearchBudget = field(default_factory=SearchBudget)
+    _candidate_ceiling: int = field(
+        default=0, init=False, repr=False, compare=False
+    )
+    """
+    지금 단계가 쓸 수 있는 **보관 천장** (Phase 6-BR §2). 0 이면
+    :attr:`candidate_cap` 그대로다 — 노드 천장과 같은 태도다.
+    """
     _node_ceiling: int = field(default=0, init=False, repr=False, compare=False)
     """
     지금 단계가 쓸 수 있는 **노드 천장** (Phase 6-BR). 0 이면
@@ -2840,6 +2859,13 @@ class BoundedSearch:
             max(1, self.budget.max_nodes - self.budget.max_revisit_nodes)
             if self.budget.max_revisit_nodes else 0
         )
+        #: 🔴 **보관 자리도 같은 방식으로 떼어 둔다** (6-BR §2) — 노드만
+        #: 떼면 되밟기가 전체 보관 상한에 먼저 걸린다 (실측: 100 노드 중 17).
+        self._candidate_ceiling = (
+            max(1, (self.budget.max_candidates or self.budget.max_results)
+                - self.budget.max_revisit_candidates)
+            if self.budget.max_revisit_candidates else 0
+        )
         termination, _found = self._drive(root, ledger, started)
 
         #: 🔴 **진짜 판이 그대로인지 확인한다** (:meth:`_assert_untouched`).
@@ -2852,6 +2878,7 @@ class BoundedSearch:
             ledger, rerun_from if rerun_from is not None else duel, started
         )
         self._node_ceiling = 0
+        self._candidate_ceiling = 0
         search_seconds = time.monotonic() - started
         self._assert_untouched(duel, root_hash, root_draws)
 
@@ -3384,8 +3411,9 @@ class BoundedSearch:
         if not reserve or not (self.budget.many and self.budget.continues):
             return
         #: 🔴 **천장을 전체 상한으로 되돌린다** — 첫 탐색이 낮춰 둔 천장
-        #: 아래에서는 되밟기가 노드를 하나도 쓸 수 없다.
+        #: 아래에서는 되밟기가 노드도 보관 자리도 쓸 수 없다.
         self._node_ceiling = 0
+        self._candidate_ceiling = 0
         if ledger.nodes >= self.budget.max_nodes:
             ledger.note(
                 ledger.revisit_notes,
@@ -3514,7 +3542,11 @@ class BoundedSearch:
         🔴 ``max_candidates`` 를 주지 않으면 :attr:`SearchBudget.max_results`
         그대로다 — 기존 동작이 바뀌지 않는다.
         """
-        return self.budget.max_candidates or self.budget.max_results
+        full = self.budget.max_candidates or self.budget.max_results
+        if self._candidate_ceiling:
+            #: 🔴 **되밟기 몫을 떼어 둔 동안은 낮춘 천장을 쓴다** (6-BR §2).
+            return max(self.budget.max_results, min(self._candidate_ceiling, full))
+        return full
 
     def _node_cap(self) -> int:
         """이 단계의 노드 천장 (Phase 6-BR) — 0 이면 예산의 상한 그대로다."""
