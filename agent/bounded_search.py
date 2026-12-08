@@ -297,6 +297,30 @@ class SearchBudget:
 
     🔴 **카드 ID 를 보지 않는다** — 첫 걸음의 ``action_key`` 로만 가른다.
     """
+    max_revisit_nodes: int = 0
+    """
+    **이미 찾은 경로를 되밟아 다른 합법 행동을 다시 탐색하는 데 쓸 노드 수**
+    (Phase 6-BR).
+
+    0 이면 끄기 — 그때 동작은 6-BQ 와 한 글자도 다르지 않다.
+
+    🔴 **예산을 늘리는 칸이 아니다.** :attr:`max_nodes` 에서 이만큼을 **미리
+    떼어** 첫 탐색의 천장을 낮추고, 첫 탐색이 끝난 뒤 그 몫으로 되밟기를
+    한다. 그래서 사용자가 ``/combo`` 를 한 번 눌렀을 때 쓰는 노드 수의
+    **합계는 그대로** :attr:`max_nodes` 다.
+
+    🔴 **왜 필요한가 — 실측이다** (보고서 §74.2). 기준 입력에서 기준점 뒤의
+    갈림은 한 자리였고 거기서 여덟 가지가 나왔는데, 깊이 우선 고리는 **첫
+    가지만 57번** 펼쳐 끝까지 내려가고 나머지 일곱은 **각각 한 번**만
+    펼쳐졌다. 찾으려던 전개는 그 일곱 중 하나였다. 예산을 늘리거나 차례를
+    돌려서는 해결되지 않았다 (§74.4 · §74.5) — 남은 길은 **끝까지 내려간
+    경로를 되밟아 그 자리의 다른 행동을 이어 탐색하는** 것이다.
+    """
+    max_revisit_lines: int = 2
+    """
+    되밟기에서 **몇 줄**을 다시 볼 것인가 (Phase 6-BR). 한 줄은 "경로 하나의
+    한 자리에서 다른 행동으로 갈라 계속 펼치기" 다.
+    """
     max_candidates_per_baseline: int = 0
     """
     **기준점 하나가 모아 둘 수 있는 후속 후보의 상한** (Phase 6-BE §4).
@@ -1198,6 +1222,25 @@ class MultiSearchOutcome:
     rerun_notes: tuple[str, ...] = ()
     """재생을 **돌리지 못한** 결과와 그 이유 (재생 시간 상한 등)."""
     followup_notes: tuple[str, ...] = ()
+    revisit_lines: int = 0
+    """되밟기로 갈라 본 **줄**의 수 (Phase 6-BR)."""
+    revisit_nodes: int = 0
+    """
+    되밟기가 쓴 **노드 수** (Phase 6-BR).
+
+    🔴 :attr:`nodes_expanded` 에 **이미 포함되어 있다** — 사용자가 ``/combo``
+    를 한 번 눌렀을 때 쓴 노드의 합계가 그쪽이고, 이 칸은 그 가운데 되밟기
+    몫이 얼마였는지다.
+    """
+    revisit_results: int = 0
+    """되밟기가 **새로 보관한 후보** 수 (Phase 6-BR)."""
+    revisit_notes: tuple[str, ...] = ()
+    """
+    되밟기가 **무엇을 다시 보았고 어디서 멈췄는가** (Phase 6-BR).
+
+    🔴 예산 칸(:attr:`budget_hit`)과 섞지 않는다 — 한 줄도 돌지 못한 것과
+    돌고도 아무것도 찾지 못한 것은 다른 사실이다.
+    """
     """
     후속 전개에서 **멈춘 자리와 이유** (Phase 6-AL). 🔴 "더 할 수 있는 것이
     없다" 로 뭉개지 않는다.
@@ -2505,6 +2548,19 @@ class _Ledger:
     넘긴다" 를 지키고, 이 칸은 **한 기준점 안에서** 한 해결 선택이 몫을
     다 쓰지 못하게 한다. 둘 중 하나라도 차면 그 가지는 더 펼치지 않는다.
     """
+    revisit_notes: list = field(default_factory=list)
+    """
+    되밟기에서 **무엇을 다시 보았고 어디서 멈췄는가** (Phase 6-BR).
+
+    🔴 **예산 칸과 섞지 않는다** — 되밟기가 한 줄도 돌지 못한 것과 돌고도
+    아무것도 찾지 못한 것은 다른 사실이다.
+    """
+    revisit_lines: int = 0
+    """되밟기로 **갈라 본 줄**의 수 (Phase 6-BR)."""
+    revisit_nodes: int = 0
+    """되밟기가 쓴 **노드 수** (Phase 6-BR). 🔴 첫 탐색과 합계가 상한이다."""
+    revisit_results: int = 0
+    """되밟기가 **새로 보관한 후보** 수 (Phase 6-BR)."""
     pending: dict = field(default_factory=dict)
     """
     기준점 번호별로 **지금 대기 중인 노드 수** (Phase 6-BQ 후속 §4).
@@ -2619,6 +2675,15 @@ class BoundedSearch:
 
     goal: FieldGoal
     budget: SearchBudget = field(default_factory=SearchBudget)
+    _node_ceiling: int = field(default=0, init=False, repr=False, compare=False)
+    """
+    지금 단계가 쓸 수 있는 **노드 천장** (Phase 6-BR). 0 이면
+    :attr:`SearchBudget.max_nodes` 그대로다.
+
+    🔴 **예산을 늘리지 않고 나누기 위한 칸이다.** 첫 탐색에는
+    ``max_nodes - max_revisit_nodes`` 를, 되밟기에는 ``max_nodes`` 를 준다 —
+    합계는 언제나 ``max_nodes`` 다.
+    """
 
     def __post_init__(self) -> None:
         if not isinstance(self.goal, FieldGoal):
@@ -2754,10 +2819,25 @@ class BoundedSearch:
         self._probe_chooser(duel, ledger)
 
         root = _Node(Simulator(duel), (), 0)
+        #: 🔴 **첫 탐색의 천장에서 되밟기 몫을 미리 뺀다** (Phase 6-BR).
+        #: 그래서 두 단계의 노드 합계가 ``max_nodes`` 를 넘지 않는다.
+        self._node_ceiling = (
+            max(1, self.budget.max_nodes - self.budget.max_revisit_nodes)
+            if self.budget.max_revisit_nodes else 0
+        )
         termination, _found = self._drive(root, ledger, started)
-        search_seconds = time.monotonic() - started
 
         #: 🔴 **진짜 판이 그대로인지 확인한다** (:meth:`_assert_untouched`).
+        self._assert_untouched(duel, root_hash, root_draws)
+
+        #: 🔴 **되밟기** (Phase 6-BR) — 이미 찾은 경로의 한 자리를 엔진으로
+        #: 복원해 다른 합법 행동을 이어 탐색하고, 같은 장부에 보관한다.
+        #: 떼어 둔 노드 몫만 쓰고, 끝나면 천장을 되돌린다.
+        self._revisit(
+            ledger, rerun_from if rerun_from is not None else duel, started
+        )
+        self._node_ceiling = 0
+        search_seconds = time.monotonic() - started
         self._assert_untouched(duel, root_hash, root_draws)
 
         rerun_started = time.monotonic()
@@ -3139,6 +3219,10 @@ class BoundedSearch:
             errors=tuple(ledger.errors),
             rerun_notes=tuple(ledger.rerun_notes),
             followup_notes=tuple(ledger.followup_notes),
+            revisit_lines=ledger.revisit_lines,
+            revisit_nodes=ledger.revisit_nodes,
+            revisit_results=ledger.revisit_results,
+            revisit_notes=tuple(ledger.revisit_notes),
         )
 
     # ------------------------------------------------------------------
@@ -3174,8 +3258,8 @@ class BoundedSearch:
                 #: (:meth:`_open` 이 이미 적었다) — "다 찾았다" 가 아니다.
                 break
             spent = time.monotonic() - started
-            if ledger.nodes >= self.budget.max_nodes:
-                ledger.note(ledger.budget_hit, f"max_nodes={self.budget.max_nodes}")
+            if ledger.nodes >= self._node_cap():
+                ledger.note(ledger.budget_hit, f"max_nodes={self._node_cap()}")
                 termination = Termination.BUDGET_EXCEEDED
                 break
             if spent >= self.budget.max_seconds:
@@ -3206,6 +3290,187 @@ class BoundedSearch:
             #: 🔴 스택이 **비어서** 끝났다 — 지정된 범위를 끝까지 펼쳤다.
             ledger.stack_emptied = True
         return self._classify(termination, found, ledger), found
+
+    # ------------------------------------------------------------------
+    def _revisit_order(self, ledger: _Ledger) -> list:
+        """
+        **어느 경로를 먼저 되밟을 것인가** (Phase 6-BR §1).
+
+        🔴 **카드와 무관한 기준이다.** 카드명 · 카드 ID · 소재 조합 · 걸음
+        번호를 보지 않는다. 보는 것은 둘뿐이다 —
+
+        1. **후속 행동이 많은 경로 먼저.** 끝까지 내려간 경로일수록 그 길에
+           남겨 둔 갈림이 많고, 되밟을 자리도 거기에 있다.
+        2. 동률이면 :func:`representative_order` — 결정론을 위해서다.
+
+        🔴 **기준점 기록(``first_arrival``)은 되밟지 않는다** — 그 자리에는
+        아직 후속이 없고, 첫 탐색이 이미 그 자리에서 갈라 보았다.
+        """
+        rows = []
+        for slot, (path, _summary, _reason) in enumerate(ledger.results):
+            meta = ledger.result_meta.get(slot, FoundMeta())
+            if meta.role is not ResultRole.CONTINUED:
+                continue
+            rows.append((
+                -(meta.followup_actions or 0),
+                representative_order(path),
+                slot,
+            ))
+        rows.sort(key=lambda row: (row[0], row[1]))
+        return [(slot, ledger.results[slot][0],
+                 ledger.result_meta.get(slot, FoundMeta())) for _a, _b, slot in rows]
+
+    def _taken_next(self, ledger: _Ledger) -> dict:
+        """
+        보관한 경로들이 **각 접두에서 실제로 한 행동**들 (Phase 6-BR §1).
+
+        되밟을 자리를 고를 때, 그 자리에서 **아직 가 보지 않은 행동**이
+        있는지 보는 데 쓴다. 🔴 "첫 탐색이 본 것 전부" 가 아니라 **살아남은
+        경로가 간 것**이다 — 그래서 되밟기가 이미 본 가지를 다시 열 수 있고,
+        그때는 중복 제거(:attr:`_Ledger.seen`)가 그것을 걸러 낸다.
+        """
+        taken: dict = {}
+        for path, _summary, _reason in ledger.results:
+            for index, step in enumerate(path):
+                prefix = tuple(one.action_key for one in path[:index])
+                taken.setdefault(prefix, set()).add(step.action_key)
+        return taken
+
+    def _revisit(self, ledger: _Ledger, start: Duel, started: float) -> None:
+        """
+        이미 찾은 경로를 되밟아 **그 자리의 다른 합법 행동**을 이어 탐색한다
+        (Phase 6-BR).
+
+        무엇을 하는가 —
+
+        1. :meth:`_revisit_order` 로 경로를 고르고, 그 경로의 **뒤에서 앞으로**
+           자리를 본다. 🔴 뒤쪽 자리가 복원 비용이 싸고, 첫 탐색이 거기서
+           가장 적게 갈라 보았다 (상한이 그때쯤 차기 때문이다).
+        2. :func:`replay_prefix` 로 그 자리의 판을 **엔진으로 복원**한다.
+        3. 복원한 자리를 노드로 만들어 **:meth:`_open` 에 그대로 넘긴다** —
+           🔴 확장 코드가 첫 탐색과 **같다**. 그래서 이후 행동과 대상은 매
+           걸음 엔진에서 다시 구해지고, 효과 순서가 달라져 생긴 묘지 · 제외
+           차이가 그대로 반영된다.
+        4. 완성된 후보는 **같은 장부**에 보관된다 — 같은 요청 ID 의
+           ``/combo-pick`` 으로 열린다.
+
+        🔴 **되밟기 줄은 음수 기준점 번호를 쓴다.** 기준점 수
+        (:attr:`_Ledger.baselines_seen`) 를 늘리지 않으면서 자기 몫의 보관
+        상한을 갖기 위해서다 — 첫 탐색에서 이미 상한이 찬 기준점 번호를
+        그대로 쓰면 첫 자식부터 거절된다.
+
+        🔴 **노드는 미리 떼어 둔 몫만 쓴다** (:attr:`SearchBudget.
+        max_revisit_nodes`). 합계는 ``max_nodes`` 를 넘지 않는다.
+        """
+        reserve = self.budget.max_revisit_nodes
+        if not reserve or not (self.budget.many and self.budget.continues):
+            return
+        #: 🔴 **천장을 전체 상한으로 되돌린다** — 첫 탐색이 낮춰 둔 천장
+        #: 아래에서는 되밟기가 노드를 하나도 쓸 수 없다.
+        self._node_ceiling = 0
+        if ledger.nodes >= self.budget.max_nodes:
+            ledger.note(
+                ledger.revisit_notes,
+                "되밟기를 돌리지 못했습니다 — 첫 탐색이 노드 상한을 모두"
+                " 썼습니다. 🔴 떼어 둔 몫이 0 이었다는 뜻입니다.",
+            )
+            return
+        lines = max(1, self.budget.max_revisit_lines)
+        taken = self._taken_next(ledger)
+        mark = 0
+        for _slot, path, meta in self._revisit_order(ledger):
+            if ledger.revisit_lines >= lines:
+                break
+            floor = max(1, meta.reached_at or 1)
+            for index in range(len(path) - 1, floor - 1, -1):
+                if ledger.revisit_lines >= lines:
+                    break
+                if ledger.nodes >= self.budget.max_nodes:
+                    ledger.note(
+                        ledger.budget_hit,
+                        f"max_nodes={self.budget.max_nodes}",
+                    )
+                    return
+                if time.monotonic() - started >= self.budget.max_seconds:
+                    ledger.note(
+                        ledger.budget_hit,
+                        f"max_seconds={self.budget.max_seconds:g}",
+                    )
+                    return
+                if self._results_full(ledger):
+                    ledger.note(
+                        ledger.revisit_notes,
+                        "되밟기를 멈췄습니다 — 전체 보관 상한이 찼습니다.",
+                    )
+                    return
+                prefix = tuple(one.action_key for one in path[:index])
+                sim, why = replay_prefix(start, path, index, self.goal.seat)
+                if sim is None:
+                    ledger.note(
+                        ledger.revisit_notes,
+                        f"되밟기가 {index}걸음 접두를 복원하지 못했습니다:"
+                        f" {why}",
+                    )
+                    continue
+                here = sim.duel
+                if here.to_act != self.goal.seat:
+                    continue
+                legal = here.legal_actions(here.to_act)
+                done = taken.get(prefix, frozenset())
+                fresh = [
+                    action for action in legal.allowed
+                    if action.canonical_state() not in done
+                    and action.kind is not PlayerActionKind.END_PHASE
+                ]
+                if not fresh:
+                    continue
+                #: 🔴 **뒤쪽 행동을 베끼지 않는다** — 이 자리의 노드를 만들어
+                #: :meth:`_open` 이 **엔진에게 다시 묻게** 한다. 이미 가 본
+                #: 가지는 중복 제거가 걸러 낸다.
+                mark -= 1
+                followups = sum(
+                    1 for one in path[(meta.reached_at or 0):index]
+                    if one.kind not in FLOW_ACTION_KINDS
+                )
+                node = _Node(
+                    sim, tuple(path[:index]), index, legal,
+                    reached_at=meta.reached_at or 0,
+                    followups=followups, baseline=mark,
+                    share=self.budget.max_candidates_per_baseline,
+                )
+                before_nodes = ledger.nodes
+                before_results = len(ledger.results)
+                ledger.revisit_lines += 1
+                ledger.note(
+                    ledger.revisit_notes,
+                    f"되밟기 {ledger.revisit_lines}: {index}걸음 접두를"
+                    f" 복원하고 아직 가 보지 않은 합법 행동 {len(fresh)}개를"
+                    " 이어 탐색했습니다 — 🔴 행동과 대상은 매 걸음 엔진에서"
+                    " 다시 구했습니다.",
+                )
+                #: 🔴 **확장은 첫 탐색과 같은 고리다** — :meth:`_open` 이
+                #: 자식을 쌓고, 여기서는 그 스택을 깊이 우선으로 비운다.
+                stack = [node]
+                while stack:
+                    if ledger.nodes >= self.budget.max_nodes:
+                        ledger.note(
+                            ledger.budget_hit,
+                            f"max_nodes={self.budget.max_nodes}",
+                        )
+                        break
+                    if time.monotonic() - started >= self.budget.max_seconds:
+                        ledger.note(
+                            ledger.budget_hit,
+                            f"max_seconds={self.budget.max_seconds:g}",
+                        )
+                        break
+                    if self._results_full(ledger):
+                        break
+                    picked = stack.pop()
+                    ledger.deepest = max(ledger.deepest, picked.depth)
+                    self._open(picked, ledger, stack, started)
+                ledger.revisit_nodes += ledger.nodes - before_nodes
+                ledger.revisit_results += len(ledger.results) - before_results
 
     @staticmethod
     def _classify(termination, found, ledger: _Ledger) -> Termination:
@@ -3241,6 +3506,12 @@ class BoundedSearch:
         그대로다 — 기존 동작이 바뀌지 않는다.
         """
         return self.budget.max_candidates or self.budget.max_results
+
+    def _node_cap(self) -> int:
+        """이 단계의 노드 천장 (Phase 6-BR) — 0 이면 예산의 상한 그대로다."""
+        if self._node_ceiling:
+            return min(self._node_ceiling, self.budget.max_nodes)
+        return self.budget.max_nodes
 
     def _results_full(self, ledger: _Ledger) -> bool:
         """
@@ -3403,8 +3674,8 @@ class BoundedSearch:
                 #: 🔴 **새 비흐름 행동을 차단한다** (§1-A). 상한을 넘는
                 #: 행동은 **적용하지도 않는다** — 노드를 만들지 않는다.
                 continue
-            if ledger.nodes >= self.budget.max_nodes:
-                ledger.note(ledger.budget_hit, f"max_nodes={self.budget.max_nodes}")
+            if ledger.nodes >= self._node_cap():
+                ledger.note(ledger.budget_hit, f"max_nodes={self._node_cap()}")
                 break
             if time.monotonic() - started >= self.budget.max_seconds:
                 ledger.note(
@@ -4132,8 +4403,8 @@ class BoundedSearch:
         seen_plans: set = {()}
         branches = 0
         while queue:
-            if ledger.nodes >= self.budget.max_nodes:
-                ledger.note(ledger.budget_hit, f"max_nodes={self.budget.max_nodes}")
+            if ledger.nodes >= self._node_cap():
+                ledger.note(ledger.budget_hit, f"max_nodes={self._node_cap()}")
                 break
             if time.monotonic() - started >= self.budget.max_seconds:
                 ledger.note(
@@ -4400,6 +4671,74 @@ def rerun_path(
         expect_hash=outcome.final_state_hash,
         deadline=deadline,
     )
+
+
+def replay_prefix(
+    duel: Duel,
+    path: "tuple[PathStep, ...]",
+    upto: int,
+    seat: int,
+) -> "tuple[Simulator | None, str]":
+    """
+    기록된 걸음의 **앞 ``upto`` 개만** 되밟아 그 자리의 판을 복원한다
+    (Phase 6-BR §2).
+
+    🔴 **:func:`rerun_steps` 와 목적이 다르다.** 저쪽은 "기록한 결과가 새
+    초기 상태에서 다시 나오는가" 를 **판정**하고 값만 돌려준다 (판을 들고
+    있지 않다). 이쪽은 그 뒤를 **더 탐색하려고** 살아 있는
+    :class:`Simulator` 를 돌려준다 — 판정이 아니라 **복원**이다.
+
+    🔴 **뒤쪽 행동을 복사하지 않는다.** 복원한 자리에서 무엇을 할 수 있는지는
+    부르는 쪽이 **엔진에게 다시 묻는다** (``legal_actions``). 효과 순서가
+    달라지면 묘지 · 제외가 달라지고, 그때 쓸 수 있는 행동과 대상도 달라지기
+    때문이다.
+
+    🔴 **원본을 밟지 않는다** — :meth:`Simulator.fork` 가 걸음마다 사본을
+    만들고, 돌려주는 것도 사본 위의 시뮬레이터다.
+
+    돌려주는 것은 ``(시뮬레이터, 이유)`` 이고, 복원하지 못하면 시뮬레이터가
+    ``None`` 이며 이유가 **어느 걸음에서 왜** 멈췄는지 적는다.
+    """
+    if not isinstance(duel, Duel):
+        raise BoundedSearchError(f"Duel 이 필요합니다: {type(duel).__name__}")
+    if isinstance(upto, bool) or not isinstance(upto, int) or upto < 0 \
+            or upto > len(path):
+        raise BoundedSearchError(
+            f"되밟을 걸음 수는 0 이상 {len(path)} 이하의 정수입니다: {upto!r}"
+        )
+    sim = Simulator(duel)
+    for recorded in path[:upto]:
+        current = sim.duel
+        if current.to_act != seat:
+            return None, (f"{recorded.order}번째 걸음 앞에서 고를 사람이 "
+                          f"P{current.to_act} 입니다 — 기록과 다릅니다.")
+        legal = current.legal_actions(current.to_act)
+        matches = [
+            action for action in legal.allowed
+            if action.canonical_state() == recorded.action_key
+        ]
+        if not matches:
+            return None, (f"{recorded.order}번째 행동이 지금 허용 후보에 "
+                          f"없습니다: {recorded.kind}")
+        scripted = ScriptedChoice(
+            tuple(ask.chosen for ask in recorded.choices),
+            FirstPermittedChoice(), name="revisit-prefix",
+        )
+        fork = sim.fork(selector=scripted)
+        try:
+            step = fork.apply(matches[0])
+        except Exception as error:  # noqa: BLE001 - 걸음 하나의 경계
+            return None, (f"{recorded.order}번째 행동에서 예외가 났습니다: "
+                          f"{type(error).__name__}: {error}")
+        if not step.accepted:
+            return None, (f"{recorded.order}번째 행동이 거절되었습니다: "
+                          f"{step.reason}")
+        _settle(fork, seat)
+        if scripted.plan_was_missed:
+            return None, (f"{recorded.order}번째 걸음에서 기록된 선택이 그 "
+                          "자리의 허용 후보에 없었습니다.")
+        sim = fork
+    return sim, ""
 
 
 def rerun_steps(
@@ -4714,6 +5053,7 @@ __all__ = [
     "CHOICE_BRANCHING_UNAVAILABLE",
     "CONCEALED_CARD",
     "outcome_shape",
+    "replay_prefix",
     "CardSlot",
     "ContinuationStop",
     "choice_family",

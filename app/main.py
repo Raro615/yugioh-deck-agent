@@ -1014,6 +1014,15 @@ AUTONOMOUS_VERIFY_PER_CANDIDATES: int = 4
 #: 번호를 나열한다 (``deck.report.BRIEF_CANDIDATE_LIMIT``).
 AUTONOMOUS_VERIFY_SLOTS_CAP: int = 16
 AUTONOMOUS_DEFAULT_NODES: int = 400
+#: 🔴 **되밟기에 떼어 두는 노드 몫** (Phase 6-BR). ``AUTONOMOUS_DEFAULT_NODES``
+#: 에서 이만큼을 빼서 첫 탐색의 천장으로 쓰고, 첫 탐색이 끝난 뒤 그 몫으로
+#: 이미 찾은 경로의 다른 합법 행동을 이어 탐색한다 — 🔴 **합계는 그대로
+#: 400 이다.** 값의 근거는 실측이다: 한 가지가 깊이 12 까지 내려가는 동안
+#: 수순 57건을 썼고 (보고서 §74.4), 그만큼 내려갈 줄 **둘**을 되밟기에
+#: 주려면 100 노드가 필요하다.
+AUTONOMOUS_DEFAULT_REVISIT_NODES: int = 100
+#: 되밟기에서 다시 볼 **줄** 수 (Phase 6-BR).
+AUTONOMOUS_DEFAULT_REVISIT_LINES: int = 2
 AUTONOMOUS_DEFAULT_SECONDS: float = 240.0
 AUTONOMOUS_DEFAULT_CHOICE_BRANCHES: int = 4
 AUTONOMOUS_DEFAULT_BASELINES: int = 3
@@ -1499,6 +1508,8 @@ def autonomous_search_opening(
             #: 🔴 **깊이는 행동 예산보다 넉넉히** — 패스도 걸음을 쓴다.
             max_depth=steps + 6,
             max_nodes=AUTONOMOUS_DEFAULT_NODES,
+            max_revisit_nodes=AUTONOMOUS_DEFAULT_REVISIT_NODES,
+            max_revisit_lines=AUTONOMOUS_DEFAULT_REVISIT_LINES,
             max_seconds=AUTONOMOUS_DEFAULT_SECONDS,
             max_choice_branches=AUTONOMOUS_DEFAULT_CHOICE_BRANCHES,
             max_results=wanted,
