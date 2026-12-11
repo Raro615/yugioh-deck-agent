@@ -4338,7 +4338,14 @@ HTML 은 **실제 Chromium 으로 열어** 마지막 장면까지 보았다.
 
 ### 76.7 전체 스위트 차분
 
-(이 절의 수치는 아래 커밋에서 채운다.)
+세 조각으로 나눠 돌렸다 (1:04:54 · 0:24:28 · 0:40:48) — 실패 **22 · 21 ·
+27 건**, 합쳐 **70건**이고 **이름까지 직전 기준과 같다** (새로 실패 0 ·
+해결 0). 🔴 이번 변경이 직접 건드린 두 감사도 통과했다:
+``tests/test_open_search.py::test_l03_a_second_resolution_choice_really_gets_followups``
+(기준점 사이의 탐색 기회 배분) 과
+``tests/test_galatea_effect_extension.py::test_g01_the_autonomous_search_reaches_the_new_effect``
+(``nodes_expanded <= max_nodes`` 와 기본 예산 칸). 🔴 **새 시험 파일은
+만들지 않았다** — 기존 검사와 실제 봇 처리 경로만 썼다.
 
 ### 76.8 남은 것 (다음 작업)
 
