@@ -336,6 +336,14 @@ class SearchBudget:
     거의 다 채워 두어서, 되밟기가 몇 자리만 보관하고 ``max_candidates`` 에
     걸렸다 (줄 6 · 새 후보 7).
     """
+    max_revisit_spread: int = 0
+    """
+    되밟기 순서에서 **서로 먼 자리부터 세울 앞쪽의 수** (Phase 6-BS §1).
+
+    0 이면 **전부** 분산한다 (:func:`spread_by_signature`). 뒤쪽은 어차피
+    예산이 닿지 않으므로, 기본값은 줄 수의 몇 배 정도로 두어 거리 계산을
+    앞쪽에만 쓴다 — 🔴 분산 자체를 끄는 칸이 아니다.
+    """
     max_revisit_lines: int = 0
     """
     되밟기에서 **몇 줄**을 다시 볼 것인가 (Phase 6-BR). 한 줄은 "합법 행동이
@@ -845,6 +853,22 @@ class FoundMeta:
     """**최종 상태에도** 목표 카드가 앞면으로 남아 있는가."""
     stop: ContinuationStop = ContinuationStop.OPEN
     stop_note: str = ""
+    open_kinds: "tuple[str, ...]" = ()
+    """
+    그 자리에서 **아직 할 수 있었던 행동의 종류** (Phase 6-BS §1).
+
+    🔴 **카드가 아니라 종류다** — ``normal_summon`` · ``link_summon`` ·
+    ``activate_effect`` 처럼 엔진이 붙인 ``PlayerActionKind`` 값이고, 턴
+    종료는 넣지 않는다 (이번 범위 밖이다).
+
+    🔴 **왜 필요한가.** 되밟기가 "서로 다른 후속 가능성을 가진 자리" 를
+    고르려면 그 자리에서 **무엇을 할 수 있었는지**를 알아야 한다. 판을
+    다시 복원해 ``legal_actions`` 를 묻는 것은 그 자리를 **고르기 전에는**
+    너무 비싸다 (10여 걸음의 엔진 실행). 그래서 모을 때 **엔진이 이미 준
+    답**을 그대로 적어 둔다.
+
+    🔴 **"지금도 할 수 있다" 가 아니다** — 그때 그 자리의 답이다.
+    """
     merged_arrivals: "tuple[int, ...]" = ()
     """
     같은 최종 상태로 합쳐진 다른 경로들의 **최초 도달 걸음**들 (§4).
@@ -2060,6 +2084,226 @@ def outcome_shape(summary: ResourceSummary) -> tuple:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RevisitOption:
+    """
+    되밟기 **출발점 하나의 설명서** (Phase 6-BS §4).
+
+    🔴 **왜 따로 두는가 — 고르는 쪽과 실행하는 쪽을 가르기 위해서다.**
+    지금은 :meth:`BoundedSearch._revisit_order` 가 고르지만, 바깥의 판단
+    모델(예: 외부 언어 모델)이 고르게 할 수도 있어야 한다. 그 경계를
+    **값**으로 두면, 고르는 쪽은 판을 들고 있지 않고 판을 움직일 수도 없다 —
+    🔴 **합법성 판정과 실행은 언제나 엔진이 한다** (``_rerun_prefix`` 로
+    복원하고 ``_open`` 이 매 걸음 ``legal_actions`` 를 다시 묻는다).
+
+    🔴 **번호는 이 요청 안에서만 뜻이 있다** (:attr:`index` 는 사용자가 보는
+    후보 번호 = 자리 번호 + 1).
+    """
+
+    index: int
+    """사용자가 보는 **후보 번호**."""
+    steps: int
+    """그 자리까지의 **걸음 수**."""
+    followups: int
+    """기준점 뒤에 이미 한 **비흐름 행동 수**."""
+    room: int
+    """후속 상한까지 **남은 비흐름 행동 수** — 0 이면 더 할 수 없다."""
+    capped: bool
+    """상한에 걸려 **보관만 된 자리**인가 (그 자리에 합법 행동이 남았다)."""
+    stop: str
+    """이전 탐색이 **왜 멈췄는가** (:class:`ContinuationStop` 의 값)."""
+    open_kinds: "tuple[str, ...]" = ()
+    """그 자리에서 **아직 할 수 있었던 행동의 종류**."""
+    summary: "ResourceSummary | None" = None
+    """그 자리의 **자원 요약** (필드 · 패 · 묘지 · 제외 · 사용 제한)."""
+
+    def as_payload(self) -> dict:
+        """
+        외부 판단 모델에 넘길 수 있는 **순수 값**으로 바꾼다 (6-BS §4).
+
+        🔴 **지어내지 않는다.** 요약이 없으면 ``zones`` 가 비어 있고, 그것은
+        "자원이 없다" 가 아니라 **이 실행이 요약을 들고 있지 않다**는 뜻이다.
+        🔴 돌려주는 것은 ``json`` 으로 그대로 덤프되는 자료형뿐이다.
+        """
+        zones: list = []
+        uses: list = []
+        if self.summary is not None:
+            for zone in self.summary.zones:
+                if zone.counted_only:
+                    zones.append({"seat": zone.seat, "zone": zone.zone,
+                                  "size": zone.size, "cards": None})
+                    continue
+                zones.append({
+                    "seat": zone.seat, "zone": zone.zone, "size": zone.size,
+                    "cards": [
+                        {"card_id": slot.card_id, "instance": slot.instance,
+                         "face_up": bool(slot.face_up),
+                         "position": slot.position,
+                         "materials": list(slot.materials)}
+                        for slot in zone.cards
+                    ],
+                })
+            uses = [
+                {"kind": record.kind, "label": record.label,
+                 "count": record.count, "seat": record.seat,
+                 "card_id": record.card_id, "instance": record.instance,
+                 "ordinal": record.ordinal}
+                for record in self.summary.uses
+            ]
+        return {
+            "index": self.index,
+            "steps": self.steps,
+            "followups": self.followups,
+            "room": self.room,
+            "capped": self.capped,
+            "stop": self.stop,
+            "open_kinds": list(self.open_kinds),
+            "turn": None if self.summary is None else self.summary.turn_number,
+            "phase": None if self.summary is None else self.summary.phase,
+            "zones": zones,
+            "uses": uses,
+            "limits": ([] if self.summary is None
+                       else [list(one) for one in self.summary.limits]),
+            "normal_summon_used": (None if self.summary is None
+                                   else bool(self.summary.normal_summon_used)),
+        }
+
+
+def followup_signature(summary: ResourceSummary, meta: FoundMeta,
+                       seat: int) -> frozenset:
+    """
+    그 자리의 **후속 가능성 서명** (Phase 6-BS §1).
+
+    🔴 **무엇을 가르려는 칸인가.** 되밟기는 "이미 많이 본 것과 **다른**
+    가능성을 가진 중간 판" 에서 다시 출발해야 한다. 그런데 깊이 우선 탐색이
+    모아 둔 후보는 **형제끼리 줄줄이** 붙어 있어서, 순서를 어떻게 정렬해도
+    앞쪽이 거의 같은 판으로 채워진다 (실측: 첫 13줄이 같은 깊이의 형제
+    #154~#163 이었다 — 보고서 §75.6). 그래서 **거리**를 잴 수 있는 서명을
+    만들어, 이미 고른 것과 가장 먼 자리를 다음으로 고른다.
+
+    들어가는 것 — 모두 **그 자리의 자원과 엔진의 답**이고, 카드명 · 특정
+    카드 ID · 덱 이름을 **알지 못한다** (어떤 덱에서도 같은 규칙이다):
+
+    ====================  ==================================================
+     ``field``             필드 몬스터의 **카드 ID 와 소재 장수**
+     ``mat``               그 아래 붙은 **소재의 카드 ID**
+     ``grave`` ``banish``  묘지 · 제외의 구성
+     ``hand`` ``set``      패와 마법·함정존의 구성
+     ``deck``              덱 · 엑스트라에 남은 **장수** (장수만 공개된 존)
+     ``used``              **사용한 효과 · 카드 · 소환권** (사용 제한 기록)
+     ``limit``             걸려 있는 **특수 소환 제한**
+     ``can``               그 자리에서 **아직 할 수 있었던 행동의 종류**
+     ``stop``              **이전 탐색이 멈춘 이유**
+    ====================  ==================================================
+
+    🔴 **:func:`outcome_shape` 를 대신하지 않는다.** 저쪽은 "같은 판인가" 를
+    가리는 **열쇠**(튜플)이고 두 판의 **거리**를 재지 못한다. 이쪽은 거리를
+    재기 위한 **집합**이다 — 한 칸만 달라도 완전히 다른 열쇠가 되는 대신,
+    얼마나 달라졌는지가 남는다.
+
+    🔴 **개체 번호를 쓰지 않는다** — 같은 카드가 어느 자리에 있는지는 후속
+    가능성을 바꾸지 않는다. 소재만은 **어느 숙주 아래 몇 장**인지가 달라지면
+    다른 가능성이므로 숙주별 장수를 함께 넣는다.
+    """
+    owner: dict = {}
+    for zone in summary.zones:
+        for slot in zone.cards:
+            owner[slot.instance] = slot.card_id
+
+    def ident(value) -> int:
+        return -1 if value is None else int(value)
+
+    tokens: set = set()
+    for zone in summary.zones:
+        if zone.seat != seat:
+            #: 🔴 상대 자리는 넣지 않는다 — 이번 범위는 상대의 선택을
+            #: 탐색하지 않으므로 후속 가능성을 가르지 못한다.
+            continue
+        if zone.counted_only:
+            tokens.add(("deck", zone.zone, zone.size))
+            continue
+        for slot in zone.cards:
+            if zone.zone in (Zone.MZONE.value, Zone.EMZONE.value):
+                tokens.add(("field", ident(slot.card_id), len(slot.materials)))
+                for one in slot.materials:
+                    tokens.add(("mat", ident(owner.get(one, one))))
+                continue
+            if zone.zone == Zone.GRAVE.value:
+                tokens.add(("grave", ident(slot.card_id)))
+                continue
+            if zone.zone == Zone.REMOVED.value:
+                tokens.add(("banish", ident(slot.card_id)))
+                continue
+            if zone.zone == Zone.HAND.value:
+                tokens.add(("hand", ident(slot.card_id)))
+                continue
+            tokens.add(("set", zone.zone, ident(slot.card_id),
+                        bool(slot.face_up)))
+    for record in summary.uses:
+        tokens.add((
+            "used", record.kind,
+            ident(owner.get(record.instance, record.instance)
+                  if record.kind == "card" else record.card_id),
+            -1 if record.ordinal is None else int(record.ordinal),
+        ))
+    if summary.normal_summon_used:
+        tokens.add(("used", "normal_summon", -1, -1))
+    for limit in summary.limits:
+        tokens.add(("limit",) + tuple(limit[1:]))
+    for kind in meta.open_kinds:
+        tokens.add(("can", kind))
+    tokens.add(("stop", meta.stop.value))
+    return frozenset(tokens)
+
+
+def signature_distance(one: frozenset, other: frozenset) -> float:
+    """
+    두 서명의 거리 (Phase 6-BS §1) — 1 에 가까울수록 **다른 판**이다.
+
+    🔴 자카드 거리다: 겹치는 토큰이 많을수록 0 에 가깝다. 비어 있는 서명은
+    (요약이 없는 자리) 서로 **같다**고 본다 — 지어내지 않는다.
+    """
+    if not one and not other:
+        return 0.0
+    union = len(one | other)
+    if not union:
+        return 0.0
+    return 1.0 - (len(one & other) / union)
+
+
+def spread_by_signature(rows: list, signature_of, limit: int = 0) -> list:
+    """
+    같은 묶음 안에서 **서로 가장 먼 것부터** 세운다 (Phase 6-BS §1).
+
+    ``rows`` 는 이미 정렬된 자리들이고, 첫 자리는 **그대로 둔다** (기존
+    순서의 1순위를 뒤집지 않는다). 그다음부터는 **이미 고른 것들과의 최소
+    거리가 가장 큰** 자리를 고른다 — 고전적인 가장 먼 점 우선
+    (farthest-first) 배치다.
+
+    🔴 **버리지 않는다.** 남은 자리는 원래 순서대로 뒤에 붙는다 — 이
+    함수는 **순서**만 바꾼다.
+
+    🔴 ``limit`` 은 "앞에서 이만큼만 고르게 분산한다" 는 뜻이다 (0 이면
+    전부). 뒤쪽은 어차피 예산이 닿지 않으므로 거리 계산을 하지 않는다.
+    """
+    if len(rows) < 3:
+        return list(rows)
+    want = len(rows) if limit <= 0 else min(limit, len(rows))
+    remaining = list(rows)
+    picked = [remaining.pop(0)]
+    chosen = [signature_of(picked[0])]
+    while remaining and len(picked) < want:
+        best, best_at = None, 0
+        for at, row in enumerate(remaining):
+            here = signature_of(row)
+            near = min(signature_distance(here, one) for one in chosen)
+            if best is None or near > best:
+                best, best_at = near, at
+        picked.append(remaining.pop(best_at))
+        chosen.append(signature_of(picked[-1]))
+    return picked + remaining
+
+
 def representative_order(path: "tuple[PathStep, ...]") -> tuple:
     """
     같은 결과에 닿은 경로들 중 **대표를 고르는 결정론적 기준** (§2).
@@ -2732,6 +2976,23 @@ class BoundedSearch:
     """
     지금 단계가 쓸 수 있는 **보관 천장** (Phase 6-BR §2). 0 이면
     :attr:`candidate_cap` 그대로다 — 노드 천장과 같은 태도다.
+    """
+    revisit_chooser: object = None
+    """
+    되밟기 출발점을 **바깥에서 고르게 하는 자리** (Phase 6-BS §4).
+
+    ``None`` 이면 내부 기준만 쓴다 (기존 동작과 한 글자도 다르지 않다).
+    주면 ``chooser(options) -> 번호들`` 꼴로 불리고, ``options`` 는
+    :class:`RevisitOption` 의 tuple 이다.
+
+    🔴 **고르는 쪽을 믿지 않는다.** 돌려받은 번호 중 **아는 번호만** 쓰고,
+    빠진 자리는 내부 순서 그대로 뒤에 붙인다 — 외부가 목록을 비워도 되밟기가
+    멈추지 않는다. 그리고 🔴 **행동의 합법성과 실행은 그대로 엔진이 한다**:
+    고른 자리의 판은 :meth:`_rerun_prefix` 가 엔진으로 복원하고, 그 뒤의
+    행동과 대상은 :meth:`_open` 이 매 걸음 ``legal_actions`` 에서 다시
+    구한다. 외부가 줄 수 있는 것은 **어디서 다시 볼지**뿐이다.
+
+    🔴 예외는 삼키지 않는다 — 고르는 쪽이 터지면 그 사실이 보인다.
     """
     _node_ceiling: int = field(default=0, init=False, repr=False, compare=False)
     """
@@ -3475,9 +3736,84 @@ class BoundedSearch:
                 slot,
             ))
         rows.sort(key=lambda row: (row[0], row[1], row[2]))
+        #: 🔴 **같은 묶음 안에서 서로 먼 자리부터 세운다** (Phase 6-BS §1).
+        #: 정렬만으로는 앞쪽이 **같은 깊이의 형제**로 채워진다 — 실측에서
+        #: 첫 여섯 줄이 모두 한 구역의 형제였고, 다른 가능성을 가진 자리는
+        #: 13번째 · 21번째로 밀려 한 번도 돌지 못했다 (보고서 §76.2).
+        cache: dict = {}
+
+        def signature_of(row) -> frozenset:
+            slot = row[3]
+            got = cache.get(slot)
+            if got is None:
+                _path, summary, _reason = ledger.results[slot]
+                got = followup_signature(
+                    summary,
+                    ledger.result_meta.get(slot, FoundMeta()),
+                    self.goal.seat,
+                )
+                cache[slot] = got
+            return got
+
+        #: 🔴 **묶음을 섞지 않는다** — "상한에 걸려 보관만 된 자리" 가
+        #: 1순위라는 성질(6-BR §2)은 그대로 두고, 그 **안에서만** 분산한다.
+        spread = self.budget.max_revisit_spread or 0
+        ordered: list = []
+        for group in (0, 1):
+            here = [row for row in rows if row[0] == group]
+            ordered.extend(spread_by_signature(here, signature_of, spread))
+        if self.revisit_chooser is not None:
+            ordered = self._chosen_order(ledger, ordered)
         return [(slot, ledger.results[slot][0],
                  ledger.result_meta.get(slot, FoundMeta()))
-                for _a, _b, _c, slot in rows]
+                for _a, _b, _c, slot in ordered]
+
+    # ------------------------------------------------------------------
+    def revisit_options(self, ledger: _Ledger, rows: list) -> tuple:
+        """
+        고른 자리들을 **설명서로** 바꾼다 (Phase 6-BS §4).
+
+        🔴 판을 넘기지 않는다 — :class:`RevisitOption` 은 값이고,
+        :meth:`RevisitOption.as_payload` 로 그대로 json 이 된다.
+        """
+        out = []
+        for row in rows:
+            slot = row[3]
+            meta = ledger.result_meta.get(slot, FoundMeta())
+            path, summary, _reason = ledger.results[slot]
+            out.append(RevisitOption(
+                index=slot + 1,
+                steps=len(path),
+                followups=meta.followup_actions or 0,
+                room=max(0, self.budget.max_followup_actions
+                         - (meta.followup_actions or 0)),
+                capped=slot in ledger.slot_capped,
+                stop=meta.stop.value,
+                open_kinds=tuple(meta.open_kinds),
+                summary=summary,
+            ))
+        return tuple(out)
+
+    def _chosen_order(self, ledger: _Ledger, rows: list) -> list:
+        """
+        바깥이 고른 순서를 **받아들이되 검사한다** (Phase 6-BS §4).
+
+        🔴 **아는 번호만** 쓴다. 모르는 번호 · 중복은 버리고, 빠진 자리는
+        내부 순서 그대로 뒤에 붙인다 — 외부가 무엇을 주어도 되밟기가 멈추지
+        않고, 외부가 **행동을 지정할 길은 없다** (자리만 고른다).
+        """
+        want = self.revisit_chooser(self.revisit_options(ledger, rows))
+        by_index = {row[3] + 1: row for row in rows}
+        picked: list = []
+        taken: set = set()
+        for index in (want or ()):
+            row = by_index.get(int(index))
+            if row is None or row[3] in taken:
+                continue
+            taken.add(row[3])
+            picked.append(row)
+        picked.extend(row for row in rows if row[3] not in taken)
+        return picked
 
     def _revisit(self, ledger: _Ledger, start: Duel, started: float) -> None:
         """
@@ -3574,6 +3910,15 @@ class BoundedSearch:
                 sim, tuple(path), len(path), legal,
                 reached_at=meta.reached_at or 0,
                 followups=meta.followup_actions or 0, baseline=mark,
+                #: 🔴 **줄마다 가지 이름공간을 따로 둔다** (Phase 6-BS §1).
+                #: 되밟기 노드의 가지가 모두 ``()`` 에서 시작하면, 두 줄이
+                #: 만든 자식의 가지 열쇠가 **같은 값**이 되어
+                #: :attr:`_Ledger.per_branch_families` 를 **공유**한다 —
+                #: 먼저 돈 줄이 그 몫을 쓰면 뒤에 오는 줄은 첫 자식부터
+                #: ``branch_share`` 로 거절되고, 그 자리에서 **새 판이
+                #: 아예 만들어지지 않는다**. 실측으로 확인한 간섭이다
+                #: (보고서 §76.2).
+                branch=((0, mark),),
                 share=self.budget.max_candidates_per_baseline,
             )
             before_nodes = ledger.nodes
@@ -3584,6 +3929,19 @@ class BoundedSearch:
             #: 다른 자리가 각자 복원된다.
             share = (max(1, reserve // lines) if lines else reserve)
             line_cap = min(self._node_cap(), ledger.nodes + share)
+            #: 🔴 **보관 자리도 줄마다 나눈다** (Phase 6-BS §1). 노드만
+            #: 나누어도 한 줄이 **보관 몫을 전부** 쓴다 — 실측: 줄마다
+            #: 노드 12개를 주었을 때 줄 하나가 새 후보 **9~12개**를
+            #: 보관했고, 되밟기 보관 몫 48 이 **여섯 줄**에서 바닥나
+            #: 나머지 줄은 돌지 못했다. 그 아홉 개는 서로 형제인 판이므로,
+            #: "비슷한 전개가 기회를 독점" 하는 바로 그 모양이다.
+            store_share = (
+                max(1, self.budget.max_revisit_candidates // lines)
+                if (lines and self.budget.max_revisit_candidates) else 0
+            )
+            line_store_cap = (
+                len(ledger.results) + store_share if store_share else 0
+            )
             ledger.revisit_lines += 1
             ledger.note(
                 ledger.revisit_notes,
@@ -3619,6 +3977,16 @@ class BoundedSearch:
                     )
                     break
                 if self._results_full(ledger):
+                    break
+                if line_store_cap and len(ledger.results) >= line_store_cap:
+                    #: 🔴 **이 줄의 보관 몫이 찼다** — 예산에 걸린 것과
+                    #: 다르다. 다음 줄이 **다른 판**에서 이어 쓴다.
+                    ledger.note(
+                        ledger.revisit_notes,
+                        f"되밟기 {ledger.revisit_lines}: 이 줄의 보관 몫"
+                        f" {store_share}개를 다 써서 멈췄습니다 — 🔴 다음"
+                        " 줄이 다른 판에서 이어 씁니다.",
+                    )
                     break
                 picked = stack.pop()
                 ledger.deepest = max(ledger.deepest, picked.depth)
@@ -4310,6 +4678,16 @@ class BoundedSearch:
         **상한을 넘기지 않는다.**
         """
         meta = FoundMeta() if meta is None else meta
+        if not meta.open_kinds:
+            #: 🔴 **엔진이 준 답을 그 자리에서 적어 둔다** (Phase 6-BS §1) —
+            #: 되밟을 자리를 고를 때 판을 복원하지 않고 읽을 수 있어야 한다.
+            meta = dataclasses.replace(
+                meta,
+                open_kinds=tuple(sorted({
+                    action.kind.value for action in legal.allowed
+                    if action.kind is not PlayerActionKind.END_PHASE
+                })),
+            )
         #: 🔴 **역할을 열쇠에 넣는다** (Phase 6-AL §4). 넣지 않으면 흐름
         #: 행동만 한 후속 후보가 기준점과 같은 판에 닿아 **기준점을 덮어쓸**
         #: 수 있다 — 둘은 다른 사실이다.
@@ -5165,6 +5543,10 @@ __all__ = [
     "CHOICE_BRANCHING_UNAVAILABLE",
     "CONCEALED_CARD",
     "outcome_shape",
+    "followup_signature",
+    "signature_distance",
+    "spread_by_signature",
+    "RevisitOption",
     "CardSlot",
     "ContinuationStop",
     "choice_family",

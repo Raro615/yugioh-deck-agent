@@ -1018,30 +1018,48 @@ AUTONOMOUS_VERIFY_PER_CANDIDATES: int = 4
 #: 서로를 지배하지 못하면 추천도 그만큼 늘고, 요약은 앞의 몇 개만 적고 나머지
 #: 번호를 나열한다 (``deck.report.BRIEF_CANDIDATE_LIMIT``).
 AUTONOMOUS_VERIFY_SLOTS_CAP: int = 16
+#: 🔴 **500 → 560 (Phase 6-BS §3)** — 올린 60 은 전부 되밟기 몫이다
+#: (``AUTONOMOUS_DEFAULT_REVISIT_NODES`` 100 → 160). 첫 탐색의 실효 예산은
+#: **그대로 400** 이다.
+#:
 #: 🔴 **되밟기 몫을 포함한 합계다** (Phase 6-BR). 첫 탐색에는 여기서
 #: ``AUTONOMOUS_DEFAULT_REVISIT_NODES`` 를 뺀 천장을 주므로 첫 탐색의 실효
 #: 예산은 6-BR 전과 **같은 400** 이다. 🔴 합계를 올리지 않고 떼어 쓰면 첫
 #: 탐색이 줄어 ``tests/test_open_search.py::test_l03`` 이 실패하고, 합계를
 #: 넘겨 더 쓰면 ``tests/test_galatea_effect_extension.py::test_g01`` 이
 #: 실패한다 (``nodes_expanded <= max_nodes``). 둘 다 실측으로 확인했다.
-AUTONOMOUS_DEFAULT_NODES: int = 500
+AUTONOMOUS_DEFAULT_NODES: int = 560
 #: 🔴 **되밟기 몫으로 합계 안에 예약해 두는 노드 수** (Phase 6-BR). 첫
 #: 탐색이 끝난 뒤 이미 찾은 경로의 다른 합법 행동을 이어 탐색하는 데 쓴다.
+#:
+#: 🔴 **100 → 160 (Phase 6-BS §3).** 줄마다 노드를 나누므로 (8줄) 이 값이
+#: 줄당 12 → **20** 노드가 된다. 실측에서 두 몫이 **함께** 커져야 목표
+#: 전개(B)가 나왔다: 보관만 96 으로 올리면(줄당 12) 되밟기가 82 노드를 쓰고
+#: B 는 0건, 노드만 160 으로 올리면(줄당 20 · 보관 줄당 6) 58 노드에서 보관
+#: 몫이 먼저 차서 B 는 0건, **둘 다** 올리면 102 노드 · 새 후보 80 ·
+#: **B 1건**이었다 (보고서 §76.4).
 #: 🔴 **합계를 올리지 않고 400 에서 떼어 쓰게 해 보았고 되돌렸다**: 첫
 #: 탐색이 400 → 300 으로 줄자 ``tests/test_open_search.py::test_l03`` 이
 #: 실패했다. 그래서 :data:`AUTONOMOUS_DEFAULT_NODES` 를 500 으로 올려 그
 #: 안에 100 을 예약하고, 보고는 두 탐색의 비용을 합산해 적는다.
-AUTONOMOUS_DEFAULT_REVISIT_NODES: int = 100
+AUTONOMOUS_DEFAULT_REVISIT_NODES: int = 160
 #: 🔴 **되밟기가 추가로 쓰는 보관 자리** (Phase 6-BR §2). 근거는 실측:
 #: 노드만 더 주었을 때 되밟기가 100 노드 중 17 만 쓰고 전체 보관 상한에
 #: 걸렸다 (줄 6 · 새 후보 7). 한 줄이 새로 보관한 자리는 1~3개였다.
+#:
+#: 🔴 **48 → 96 (Phase 6-BS §3).** 6-BS 가 보관 몫을 **줄마다** 나누므로
+#: (8줄) 이 값이 줄당 6 → **12** 자리가 된다. 줄당 6 에서는 목표 전개에
+#: 닿는 줄이 **그 자리를 보관하기 전에** 몫을 다 썼다 (실측: 되밟기 58 노드 ·
+#: 새 후보 43 · B 0건 → 96 과 노드 160 을 함께 주면 102 노드 · 새 후보 80 ·
+#: B 1건). 🔴 줄마다 나누기 전에는 한 줄이 9~12 자리를 먹어 여섯 줄에서
+#: 바닥났다.
 #:
 #: 🔴 **24 → 48 (Phase 6-BR §3).** 줄마다 노드 몫을 나눠 준 뒤로 한 줄이
 #: 새로 보관하는 자리가 **3~13개**로 늘었다 — 24 에서는 두세 줄 만에 상한이
 #: 찼다. 48 에서 같은 입력의 되밟기는 **줄 6 · 노드 76 · 새 후보 65** 이고,
 #: 여전히 "전체 보관 상한이 찼다" 로 끝난다 (줄 8 을 다 쓰지 못한다) —
 #: 그것을 알고 멈춘 값이다. 더 올리면 후보 목록과 첨부가 그만큼 커진다.
-AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES: int = 48
+AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES: int = 96
 #: 되밟기에서 다시 볼 **줄** 수 (Phase 6-BR). 🔴 값의 근거는 **시간**이다 —
 #: 되밟기 한 줄은 노드를 3~5개밖에 쓰지 않지만 **접두를 다시 밟는 비용**
 #: (10여 걸음의 엔진 실행)이 따로 든다. 실측: 줄을 풀어 두면 9줄에 32 노드를
@@ -1055,6 +1073,10 @@ AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES: int = 48
 #: 보관 400 은 같은 입력에서 347.5초(후보 323)가 되었고, 그렇게 늘려도
 #: 목표 전개는 나오지 않았다 (보고서 §75.6 — 막는 것이 예산이 아니다).
 AUTONOMOUS_DEFAULT_REVISIT_LINES: int = 8
+#: 🔴 **되밟기 순서에서 서로 먼 자리부터 세울 앞쪽의 수** (Phase 6-BS §1).
+#: 되밟기가 실제로 도는 줄 수의 몇 배로 둔다 — 뒤쪽은 예산이 닿지 않으므로
+#: 거리를 재지 않는다 (0 이면 전부 분산한다). 실측 근거는 보고서 §76.3 이다.
+AUTONOMOUS_DEFAULT_REVISIT_SPREAD: int = 32
 AUTONOMOUS_DEFAULT_SECONDS: float = 240.0
 AUTONOMOUS_DEFAULT_CHOICE_BRANCHES: int = 4
 AUTONOMOUS_DEFAULT_BASELINES: int = 3
@@ -1486,6 +1508,7 @@ def autonomous_search_opening(
     baseline_per_opening: "bool | None" = None,
     rotate_baselines: "bool | None" = None,
     candidates_per_baseline: "int | None" = None,
+    revisit_chooser=None,
 ) -> tuple:
     """
     **목표 카드 없이** 선공 전개를 탐색한다 (Phase 6-BB).
@@ -1543,6 +1566,7 @@ def autonomous_search_opening(
             max_revisit_nodes=AUTONOMOUS_DEFAULT_REVISIT_NODES,
             max_revisit_candidates=AUTONOMOUS_DEFAULT_REVISIT_CANDIDATES,
             max_revisit_lines=AUTONOMOUS_DEFAULT_REVISIT_LINES,
+            max_revisit_spread=AUTONOMOUS_DEFAULT_REVISIT_SPREAD,
             max_seconds=AUTONOMOUS_DEFAULT_SECONDS,
             max_choice_branches=AUTONOMOUS_DEFAULT_CHOICE_BRANCHES,
             max_results=wanted,
@@ -1566,7 +1590,12 @@ def autonomous_search_opening(
             **_share_options(baseline_per_opening, rotate_baselines,
                              candidates_per_baseline),
         )
-    search = BoundedSearch(goal=OpenGoal(card_id=0, seat=0), budget=budget)
+    #: 🔴 **되밟을 자리를 바깥에서 고를 수 있는 자리** (Phase 6-BS §4).
+    #: ``None`` 이면 내부 기준만 쓴다 — 기존 동작과 한 글자도 다르지 않다.
+    #: 🔴 넘기는 것은 **값**(``RevisitOption``) 이고, 돌려받는 것은 **후보
+    #: 번호**뿐이다. 합법성 판정과 실행은 그대로 엔진이 한다.
+    search = BoundedSearch(goal=OpenGoal(card_id=0, seat=0), budget=budget,
+                           revisit_chooser=revisit_chooser)
 
     fresh_duel = None
     if rerun:
